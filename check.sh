@@ -37,7 +37,7 @@ run "routing-drift fixtures"       bash test-routing-drift.sh
 run "inline skill drift"           bash check-inline-skill-drift.sh
 run "panel parser drift"           bash check-panel-drift.sh
 run "panel-drift fixtures"         bash test-panel-drift.sh
-run "claude pane plugin"           claude plugin test claude/plugins/org-todo
+run "claude pane plugin"           claude plugin test claude/plugins/panel
 run "hook install drift"           bash check-hook-install-drift.sh
 run "hook-install-drift fixtures"  bash test-hook-install-drift.sh
 run "skill registry"               node claude/hooks/ecomono-skill-registry.js --selftest

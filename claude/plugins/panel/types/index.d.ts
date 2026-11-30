@@ -1,11 +1,3 @@
-export type Todo = {
-  file: string
-  line: number
-  text: string
-  kind: 'org' | 'md'
-  src: string
-}
-
 /** A styled run of a row's text: `color` is a theme key, `chip` draws it as a solid block. */
 export type Span = { text: string; color?: string; chip?: boolean }
 
@@ -14,7 +6,7 @@ export type Span = { text: string; color?: string; chip?: boolean }
 export type Row = {
   kind: 'head' | 'item'
   text: string
-  /** Right-aligned suffix: a head row's count, an item's `:line` or `3 files`. */
+  /** Right-aligned suffix: a head row's count or an item's `3 files`. */
   right?: string
   /** Lines added and removed, each in its own right-aligned column; zero or missing leaves it blank. */
   add?: number
@@ -31,7 +23,7 @@ export type Row = {
 }
 
 /** One line of a detail: `no` its number in the gutter, `kind` colors it (`hunk` is a later hunk's header). */
-export type DetailLine = { text: string; no?: number; kind?: 'add' | 'del' | 'hit' | 'hunk' }
+export type DetailLine = { text: string; no?: number; kind?: 'add' | 'del' | 'hunk' }
 
 /** The selected item's preview: a title (cut at its start), a tail kept after it, a dim note, then lines. */
 export type Detail = { title: string; tail?: string; note?: string; lines: DetailLine[]; more?: string }
@@ -59,6 +51,6 @@ export type PanelProps = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'org-todo': { todos: Todo[]; panel: PanelProps }
+    panel: { panel: PanelProps }
   }
 }

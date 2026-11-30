@@ -1,0 +1,6 @@
+{
+  "name": "panel",
+  "version": "0.1.0",
+  "description": "A git pane beside the chat: the working tree (stage, unstage, diff) and the commit graph",
+  "types": "./types/index.d.ts"
+}

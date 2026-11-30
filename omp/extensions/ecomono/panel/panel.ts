@@ -285,7 +285,7 @@ export function openPanel(ctx: any, tabs: Tab[], initial: number): Promise<void>
             for (const l of d.lines.slice(0, shown)) {
               const gutter = numbered ? theme.fg("dim", ` ${l.no === undefined ? " ".repeat(noW) : String(l.no).padStart(noW)} │ `) : ""
               const text = pad(plain(l.text), I - gutterW)
-              body.push(gutter + (l.kind === "add" ? theme.fg("toolDiffAdded", text) : l.kind === "del" ? theme.fg("toolDiffRemoved", text) : l.kind === "hit" ? block(text) : text))
+              body.push(gutter + (l.kind === "add" ? theme.fg("toolDiffAdded", text) : l.kind === "del" ? theme.fg("toolDiffRemoved", text) : text))
             }
             if (hidden > 0 || d.more) body.push(theme.fg("dim", pad(`… ${[hidden > 0 ? `${hidden} more` : "", d.more ?? ""].filter(Boolean).join(" · ")}`, I)))
             return [hairline, ...body.map(line)].slice(0, room)

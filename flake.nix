@@ -241,10 +241,9 @@
               ecomono_mcp=${./opencode/plugins/storage/mcp-server.js}
               ensure_mcp ecomono-memory "$ecomono_bun" "$ecomono_mcp"
 
-              # org-todo: the todo pane mod. install.sh registers claude/plugins as a
+              # panel: the git pane mod. install.sh registers claude/plugins as a
               # folder marketplace from the checkout, and exits early on NixOS, so
-              # without this the opencode sidebar ships and the Claude pane silently
-              # does not. Here the source is a store copy of claude/plugins, whose path
+              # without this the Claude pane silently does not ship. Here the source is a store copy of claude/plugins, whose path
               # changes whenever that tree does, so presence by name is not enough:
               # reconcile on the path, or the marketplace keeps pointing at one a
               # garbage collection removes.
@@ -270,14 +269,21 @@
                 fi
               fi
               if "$claude" plugin list --json 2>/dev/null \
-                | "$ecomono_jq" -e 'any(.[]; .id == "org-todo@ecomono" and .scope == "user")' >/dev/null 2>&1; then
+                | "$ecomono_jq" -e 'any(.[]; .id == "panel@ecomono" and .scope == "user")' >/dev/null 2>&1; then
                 if [ -n "$ecomono_repointed" ]; then
-                  "$claude" plugin update org-todo@ecomono --scope user >/dev/null 2>&1 \
-                    || echo "warning: could not refresh org-todo (retry: claude plugin update org-todo@ecomono)" >&2
+                  "$claude" plugin update panel@ecomono --scope user >/dev/null 2>&1 \
+                    || echo "warning: could not refresh panel (retry: claude plugin update panel@ecomono)" >&2
                 fi
               else
-                "$claude" plugin install org-todo@ecomono --scope user >/dev/null 2>&1 \
-                  || echo "warning: could not install org-todo (retry: claude plugin install org-todo@ecomono)" >&2
+                "$claude" plugin install panel@ecomono --scope user >/dev/null 2>&1 \
+                  || echo "warning: could not install panel (retry: claude plugin install panel@ecomono)" >&2
+              fi
+              # The mod was named org-todo until its todo tab was dropped: an install
+              # left from then is removed.
+              if "$claude" plugin list --json 2>/dev/null \
+                | "$ecomono_jq" -e 'any(.[]; .id == "org-todo@ecomono" and .scope == "user")' >/dev/null 2>&1; then
+                "$claude" plugin uninstall org-todo@ecomono --scope user >/dev/null 2>&1 \
+                  || echo "warning: could not remove the stale org-todo (retry: claude plugin uninstall org-todo@ecomono)" >&2
               fi
             fi
           '';

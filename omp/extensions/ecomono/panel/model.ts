@@ -1,5 +1,5 @@
 /**
- * What a side-panel tab is (panel/panel.ts draws one; org-todo.ts, panel/files.ts and panel/log.ts provide
+ * What a side-panel tab is (panel/panel.ts draws one; panel/files.ts and panel/log.ts provide
  * them). Types only: nothing here runs, so the tabs stay testable with a fake host.
  */
 
@@ -10,7 +10,7 @@ export type Span = { text: string; color?: string; chip?: boolean }
 export type Row = {
   kind: "head" | "item"
   text: string
-  /** Right-aligned suffix, dim on a head row (a count), plain on an item (`:line`, `3 files`). */
+  /** Right-aligned suffix, dim on a head row (a count), plain on an item (`3 files`). */
   right?: string
   /** Lines added and removed, each drawn in its own right-aligned column; zero or missing leaves it blank. */
   add?: number
@@ -29,9 +29,8 @@ export type Row = {
   id?: string
 }
 
-/** One line of a detail: `no` is its line number in the gutter, `kind` colors a diff line (`hit` marks the line
- *  the detail is about, as a todo's own line among its neighbours). */
-export type DetailLine = { text: string; no?: number; kind?: "add" | "del" | "hit" }
+/** One line of a detail: `no` is its line number in the gutter, `kind` colors a diff line. */
+export type DetailLine = { text: string; no?: number; kind?: "add" | "del" }
 
 /** The selected item's preview, plain text (the panel sanitises it): an accent title, an optional dim note, then lines. */
 export type Detail = {
@@ -52,7 +51,7 @@ export type Action = { kind: "none" } | { kind: "notice"; text: string } | { kin
 
 export interface Tab {
   name: string
-  /** The tab strip label, with its count once known: `todo 6`, `files 4`; `files` while its data has not loaded,
+  /** The tab strip label, with its count once known: `files 4`, `log 12`; `files` while its data has not loaded,
    *  never a made-up zero. */
   title(): string
   /** The rows for the current filter (a substring match the tab applies to whatever it deems searchable). */

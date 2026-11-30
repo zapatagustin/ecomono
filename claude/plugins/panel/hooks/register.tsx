@@ -1,146 +1,20 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Detail, PanelProps, Row, Todo } from '../types'
+import type { Detail, PanelProps, Row } from '../types'
 import { plain } from './git'
 import { type Host, type Tab, filesTab, logTab } from './tabs'
 
-const PANE = 'org-todo'
-// ecomono: fixed under $HOME; upgrade path is a userConfig option.
-const ORG_DIR = 'work/org'
+const PANE = 'panel'
 const POLL_MS = 3000
 
-const ORG = /^(\*+) (TODO|BLOCKED) (.*)$/
-const MD = /^(\s*[-*] )\[ \] (.*)$/
-const CONTROL = /[\x00-\x1f\x7f-\x9f]/g
-
-const todos = atom({ plugin: 'org-todo', key: 'todos' } as const, [] as Todo[])
 const EMPTY: PanelProps = { tabs: [], tab: 0, rows: [], keys: [], enter: 'act', done: 0 }
-const panel = atom({ plugin: 'org-todo', key: 'panel' } as const, EMPTY)
+const panel = atom({ plugin: 'panel', key: 'panel' } as const, EMPTY)
 /** What one post may carry: the Client's props are refused past 100,000 characters serialized. */
 const ROWS_BUDGET = 68_000
 const DETAIL_BUDGET = 24_000
 /** A row's text is cut to this many characters on its own cut side: a docked pane is at most 45% of a terminal. */
 const ROW_CHARS = 200
-
-// The one rule for what a line means as a todo. parse() lists todos with it and
-// complete() re-checks the line with it, so the two cannot disagree.
-function classify(rawLine: string): Pick<Todo, 'text' | 'kind'> | null {
-  // A TAB becomes one space; the other C0, DEL and C1 bytes are dropped: the text drawn is the text complete() compares.
-  const raw = rawLine.replace(/\t/g, ' ').replace(CONTROL, '')
-  const org = ORG.exec(raw)
-  const md = org ? null : MD.exec(raw)
-  if (!org && !md) return null
-  const text = org ? (org[2] === 'BLOCKED' ? `BLOCKED: ${org[3]}` : org[3]) : md![2]
-  return { text: text.trim(), kind: org ? 'org' : 'md' }
-}
-
-// True only if `cur` (the line as it is on disk now) is still the todo `t`
-// that was listed. Line numbers alone are not identity: the list is up to
-// POLL_MS stale, and an insert or delete above shifts a neighbouring todo into
-// `t.line`.
-export function isSameTodo(cur: string, t: Pick<Todo, 'text' | 'kind'>): boolean {
-  const now = classify(cur)
-  return now !== null && now.kind === t.kind && now.text === t.text
-}
-
-export function parse(stdout: string, roots: readonly string[]): Todo[] {
-  const out: Todo[] = []
-  for (const line of stdout.split('\n')) {
-    const m = /^(.+?):(\d+):(.*)$/.exec(line)
-    if (!m) continue
-    const [, file, n, raw] = m
-    const c = classify(raw)
-    if (!c) continue
-    const root = roots.find(r => file.startsWith(r + '/')) ?? ''
-    out.push({
-      file,
-      line: Number(n),
-      ...c,
-      src: root ? file.slice(root.length + 1) : file,
-    })
-  }
-  return out
-}
-
-async function roots($: EngineInterface, cwd: string) {
-  const home = (await $.env.get('HOME')) ?? ''
-  return [`${cwd}/docs`, `${home}/${ORG_DIR}`]
-}
-
-// ecomono: one grep per poll instead of stat+read per file; 100+ org files stay cheap.
-async function scan($: EngineInterface, cwd: string): Promise<Todo[]> {
-  const dirs = await roots($, cwd)
-  const run = await $.process.run([
-    'grep', '-rnHsE', '--include=*.org', '--include=*.md',
-    '^\\*+ (TODO|BLOCKED) |^[[:space:]]*[-*] \\[ \\] ',
-    ...dirs,
-  ])
-  // A list cut at the stream cap would be a partial todo list read as the whole.
-  if (run.isStdoutTruncated) throw new Error('grep output too large (over 4 MiB)')
-  return parse(run.stdout, dirs)
-}
-
-async function refresh($: EngineInterface, cwd: string): Promise<Todo[]> {
-  const next = await scan($, cwd)
-  const prev = await read($, todos)
-  if (JSON.stringify(prev) !== JSON.stringify(next)) await update($, todos, () => next)
-  return next
-}
-
-async function complete($: EngineInterface, t: Todo, cwd: string) {
-  const text = await $.fs.read(t.file)
-  const lines = text.split('\n')
-  const cur = lines[t.line - 1] ?? ''
-  if (!isSameTodo(cur, t)) {
-    // The file moved under us; never write a line that is not the todo listed.
-    $.ui.toast('Todo changed on disk, rescanned')
-    return refresh($, cwd)
-  }
-  lines[t.line - 1] = t.kind === 'org' ? cur.replace(ORG, '$1 DONE $3') : cur.replace(MD, '$1[x] $2')
-  await $.fs.write(t.file, lines.join('\n'))
-  return refresh($, cwd)
-}
-
-/**
- * The `todo` tab, as omp's org-todo.ts draws it: rows grouped by source file with their counts, enter marks one
- * done (complete() re-checks the line and rescans). Its detail is the todo's own line; omp's `e` (open in the
- * editor) has no counterpart, as no editor opens from a pane.
- */
-function todoTab(list: () => Todo[], rescan: () => Promise<unknown>, done: (t: Todo) => Promise<unknown>): Tab {
-  const byId = (id: string) => list().find(t => `${t.file}:${t.line}` === id)
-  return {
-    name: 'todo',
-    title: () => `todo ${list().length}`,
-    rows: filter => {
-      const q = filter.toLowerCase()
-      const rows: Row[] = []
-      let last: string | undefined
-      for (const t of list()) {
-        if (q && !t.text.toLowerCase().includes(q) && !t.src.toLowerCase().includes(q)) continue
-        if (t.src !== last) {
-          last = t.src
-          rows.push({ kind: 'head', text: t.src, right: String(list().filter(x => x.src === t.src).length) })
-        }
-        rows.push({ kind: 'item', text: `○ ${t.text}`, right: `:${t.line}`, id: `${t.file}:${t.line}` })
-      }
-      return rows
-    },
-    detail: id => {
-      const t = byId(id)
-      return t && { title: `${t.file}:${t.line}`, lines: [{ no: t.line, text: t.kind === 'org' ? `* TODO ${t.text}` : `- [ ] ${t.text}`, kind: 'hit' }] }
-    },
-    keys: [['enter', 'done']],
-    enter: 'act',
-    act: async (_key, id) => {
-      const t = byId(id)
-      // complete() rescans either way, so the pane only has to redraw.
-      await (t ? done(t) : rescan())
-      return { kind: 'none' }
-    },
-    load: async () => void (await rescan()),
-  }
-}
 
 /** The longest head of `list` whose JSON fits `budget` characters. */
 function within<T>(list: T[], budget: number): T[] {
@@ -345,49 +219,35 @@ async function drainLoop($: EngineInterface, ps: PanelSession) {
 }
 
 export const register: Register = on => {
-  let cwd = ''
-  let shown: Todo[] = []
   const ps: PanelSession = { tabs: [], failed: [], view: { tab: 0, filter: '' }, lastAt: 0, done: 0, fetched: new Set(), acts: [], stale: new Set() }
 
   on('session.start', async ($, e, next) => {
-    cwd = e.cwd
     const host: Host = {
-      cwd,
+      cwd: e.cwd,
       run: (argv, init) => $.process.run(argv, init),
       stat: path => $.fs.stat(path),
       read: async (path, length) => String(await $.fs.read(path, { length })),
     }
-    const rescan = async () => void (shown = await refresh($, cwd))
-    ps.tabs = [todoTab(() => shown, rescan, t => complete($, t, cwd).then(list => void (shown = list))), filesTab(host), logTab(host)]
+    ps.tabs = [filesTab(host), logTab(host)]
     // A reload starts this module over while the Client keeps its count of acts: carry on from the last one.
     ps.done = (await read($, panel)).done
-    await $.command.register({ name: 'org-todo', description: 'Open the todo and git pane (todo, files, log)' })
-    void $.ui.open({ id: PANE, title: 'Todo' })
+    await $.command.register({ name: 'panel', description: 'Open the git pane (files, log)' })
+    void $.ui.open({ id: PANE, title: 'Git' })
     ps.tabs.forEach((_, i) => ps.stale.add(i))
     kick($, ps)
     // ecomono: the active git tab is re-read on every tick while the pane is shown (open, placed and the one
     // drawn; `$.ui.panes()`), as the pane stays open beside the chat while files change; `--no-optional-locks`
     // keeps git status off the index lock. The ceiling is a large repository's status every POLL_MS; upgrade to
     // reloading on tool.call results and on tab activation only.
-    // A refresh that keeps failing toasts once, not on every tick; a success re-arms it.
-    let refreshFailed: string | undefined
     // `$.clock.every` calls its fn without awaiting it (`fn: () => void`) and asks for the next period at once, so
-    // a tick still waiting on grep or git when the next is due would run under it: that tick is skipped.
+    // a tick still waiting on the engine when the next is due would run under it: that tick is skipped.
     let ticking = false
     $.clock.every(POLL_MS, async () => {
       if (ticking) return
       ticking = true
       try {
-        try {
-          shown = await refresh($, cwd)
-          refreshFailed = undefined
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err)
-          if (msg !== refreshFailed) say($, `panel: ${msg}`)
-          refreshFailed = msg
-        }
         // A failed panes() counts as the pane not shown for this tick, so the drain below still runs.
-        if (ps.view.tab !== 0 && (await $.ui.panes().then(list => list.some(p => p.id === PANE && p.isPlaced && p.isShown)).catch(() => false))) ps.stale.add(ps.view.tab)
+        if (await $.ui.panes().then(list => list.some(p => p.id === PANE && p.isPlaced && p.isShown)).catch(() => false)) ps.stale.add(ps.view.tab)
       } finally {
         ticking = false
       }
@@ -397,10 +257,10 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'org-todo' }, async $ => {
-    await $.ui.open({ id: PANE, title: 'Todo', focus: true })
+  on('command.run', { command: 'panel' }, async $ => {
+    await $.ui.open({ id: PANE, title: 'Git', focus: true })
 
-    return { text: 'Todo pane opened.' }
+    return { text: 'Git pane opened.' }
   })
 
   // What the Client posts is code's word, not the person's: every field is checked before it is used.
@@ -408,7 +268,7 @@ export const register: Register = on => {
     const data = (e.data ?? {}) as { view?: { tab?: unknown; filter?: unknown; id?: unknown }; act?: { key?: unknown; id?: unknown; seq?: unknown } }
     const v = data.view
     if (!v || !Number.isInteger(v.tab) || (v.tab as number) < 0 || (v.tab as number) >= ps.tabs.length || typeof v.filter !== 'string' || v.filter.length > 256) return next(e)
-    // An id is a row's: `<group>:<path>`, a sha or `<file>:<line>`, its path at most PATH_MAX (4096) long and its
+    // An id is a row's: `<group>:<path>` or a sha, its path at most PATH_MAX (4096) long and its
     // prefix a few characters more. An act's id needs no cap: it runs only when it is one the tab lists.
     if (v.id !== null && v.id !== undefined && (typeof v.id !== 'string' || v.id.length > 4096 + 16)) return next(e)
     const tab = v.tab as number
@@ -425,11 +285,11 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // A Client that fails falls back to the todo list drawn with Buttons, as on a surface without Client.
+  // A Client that fails falls back to the active tab's rows drawn as plain text, as on a surface without Client.
   let clientFailed = false
   on('ui.fault', ($, e, next) => {
     clientFailed = true
-    $.ui.log(`org-todo: the pane fell back to the todo list: ${e.reason}`)
+    $.ui.log(`panel: the pane fell back to plain rows: ${e.reason}`)
     return next(e)
   })
 
@@ -440,24 +300,19 @@ export const register: Register = on => {
       const { Client } = elements
       return <Client key="panel" module="./panel.tsx" props={await read($, panel)} width="100%" height={Math.max(1, e.props.scroll.bodyRows)} />
     }
-    const { Box, Text, Button } = elements
-    const list = await read($, todos)
+    const { Box, Text } = elements
+    // ecomono: read-only, as the keys live in the Client; the ceiling is no staging or tab switch off the
+    // terminal and desktop surfaces. Upgrade path: a Button per key, as the Client's key bar has.
+    const p = await read($, panel)
     const room = Math.max(1, (e.viewport?.rows ?? 24) - 2)
 
     return (
       <Box flexDirection="column">
-        <Text dimColor>{list.length === 0 ? 'No pending todos.' : `${list.length} pending`}</Text>
-        {list.slice(0, room).map((t, i) => (
-          <Box flexDirection="row">
-            <Button
-              key={`todo-${i}`}
-              hotkey={i < 9 ? String(i + 1) : undefined}
-              label="[ ]"
-              onPress={() => void complete($, t, cwd).catch(err => say($, `panel: ${err instanceof Error ? err.message : String(err)}`))}
-            />
-            <Text> {t.text} </Text>
-            <Text dimColor>{plain(t.src)}</Text>
-          </Box>
+        <Text dimColor>{p.tabs[p.tab]?.title ?? 'git'}</Text>
+        {p.rows.slice(0, room).map((r, i) => (
+          <Text key={`row-${i}`} dimColor={r.kind === 'head'}>
+            {r.text}
+          </Text>
         ))}
       </Box>
     )

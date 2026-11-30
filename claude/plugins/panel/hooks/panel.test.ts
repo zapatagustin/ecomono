@@ -35,7 +35,7 @@ const LOG = [
 type Call = { argv: string[]; cwd?: string; timeoutMs?: number }
 
 /** What the engine rejects a run with when it is still running at its timeout (Claude Code 2.1.329). */
-const STILL_RUNNING = '$.process.run (org-todo): git: aborted: still running after 10000ms'
+const STILL_RUNNING = '$.process.run (panel): git: aborted: still running after 10000ms'
 
 /** A Host whose git answers by argv prefix (the arguments after `git`), recording every call. */
 function fakeHost(answers: Array<[string, string]>, fail: Record<string, string> = {}, truncated: string[] = [], timedOut: string[] = []) {
@@ -216,26 +216,25 @@ test('a log row is the graph in lane colors, the sha, a chip per ref and the sub
 })
 
 const PANE = {
-  plugin: 'org-todo',
+  plugin: 'panel',
   component: 'Pane',
-  requestId: 'org-todo',
-  props: { title: 'Todo', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
+  requestId: 'panel',
+  props: { title: 'Git', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
 } as const
 
-test('the pane: tab reaches files, enter shows the full diff, j/k move, s stages the selected row, git text is drawn sanitised', async ($, on) => {
+test('the pane: opens on files, enter shows the full diff, j/k move, s stages the selected row, git text is drawn sanitised', async ($, on) => {
   const runs: string[][] = []
   const status = STATUS.replace('? untracked/new.ts', '? evil\x1b[31mname\x07.ts')
-  on('command.register', () => ({ value: { command: 'org-todo' } }))
+  on('command.register', () => ({ value: { command: 'panel' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('clock.every', () => ({ value: undefined }))
-  on('ui.panes', () => ({ value: [{ id: 'org-todo', title: 'Todo', isShown: true, isFocused: false, isPlaced: true }] }))
-  on('env.get', () => ({ value: '/home/u' }))
+  on('ui.panes', () => ({ value: [{ id: 'panel', title: 'Git', isShown: true, isFocused: false, isPlaced: true }] }))
   on('process.run', (_, e) => {
     runs.push([...e.argv])
     const args = e.argv.slice(1).join(' ')
     const diff = ['diff --git a/both.ts b/both.ts', '@@ -1,1 +1,1 @@', '-a', '+b', ''].join('\n')
-    const out = e.argv[0] === 'grep' ? '' : ([...gitAnswers, ['--no-optional-locks status', status], ['--literal-pathspecs diff', diff]] as Array<[string, string]>).reverse().find(([k]) => args.startsWith(k))?.[1] ?? ''
+    const out = ([...gitAnswers, ['--no-optional-locks status', status], ['--literal-pathspecs diff', diff]] as Array<[string, string]>).reverse().find(([k]) => args.startsWith(k))?.[1] ?? ''
     return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
 
@@ -244,13 +243,10 @@ test('the pane: tab reaches files, enter shows the full diff, j/k move, s stages
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     await ui.resize({ columns: 60, rows: 30 })
-    // The strip carries every tab with its count, the git ones loaded at session start.
-    expect(await ui.find({ type: 'Text', text: ' todo 0 ', in: 'panel' })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: / files 5/, in: 'panel' })).toBeTruthy()
+    // The strip carries every tab with its count, both loaded at session start.
+    expect(await ui.find({ type: 'Text', text: ' files 5 ', in: 'panel' })).toBeTruthy()
     expect(await ui.find({ type: 'Text', text: / log 4/, in: 'panel' })).toBeTruthy()
 
-    await ui.key({ key: 'tab' })
-    expect(await ui.find({ type: 'Text', text: ' files 5 ', in: 'panel' })).toBeTruthy()
     expect(await ui.find({ type: 'Text', text: 'staged', in: 'panel' })).toBeTruthy()
     expect(await ui.find({ type: 'Text', text: '1 / 7', in: 'panel' })).toBeTruthy()
     const texts = (await ui.findAll({ type: 'Text', in: 'panel' })).map(t => t.text ?? '')
@@ -277,7 +273,9 @@ test('the pane: tab reaches files, enter shows the full diff, j/k move, s stages
     await ui.key({ key: 's' })
     // The poll may run git too (its 3 s tick fires under the test clock): the add is among the runs, once.
     expect(runs.filter(r => r.includes('add'))).toEqual([['git', '--literal-pathspecs', 'add', '--', 'evil\x1b[31mname\x07.ts']])
-    // Back to todo for the next surface.
+    // Back to the first row and to files for the next surface: the hooks module carries the selection's index
+    // across a tab switch.
+    await ui.key({ key: 'pageup' })
     await ui.key({ key: 'tab' })
     await ui.key({ key: 'tab' })
     await ui.unmount()
@@ -337,29 +335,22 @@ test('a directory that is not a repository fails both git tabs with git\'s first
   expect(empty.rows('')).toEqual([])
 })
 
-const ORG_LINE = '/home/u/work/org/x.org:1:* TODO Ship it'
-const SHOWN = { id: 'org-todo', title: 'Todo', isShown: true, isFocused: false, isPlaced: true }
+const SHOWN = { id: 'panel', title: 'Git', isShown: true, isFocused: false, isPlaced: true }
 
 type Run = { exitCode?: number; stdout?: string; stderr?: string; isStdoutTruncated?: boolean }
 
-/** The engine beneath the plugin: `answer` gives a git command's result, grep lists one todo. An answer held on
- *  the test's clock (`clock.sleep`) lets the act that asked for it return. */
-function wire(
-  on: On,
-  answer: (args: string) => Run | Promise<Run> = () => ({}),
-  panes: () => unknown[] = () => [SHOWN],
-  grep: () => Run | Promise<Run> = () => ({ stdout: ORG_LINE }),
-) {
+/** The engine beneath the plugin: `answer` gives a git command's result. An answer held on the test's clock
+ *  (`clock.sleep`) lets the act that asked for it return; so does a `panes` held on it. */
+function wire(on: On, answer: (args: string) => Run | Promise<Run> = () => ({}), panes: () => unknown[] | Promise<unknown[]> = () => [SHOWN]) {
   const runs: string[][] = []
-  on('ui.panes', () => ({ value: panes() as never }))
-  on('command.register', () => ({ value: { command: 'org-todo' } }))
+  on('ui.panes', async () => ({ value: (await panes()) as never }))
+  on('command.register', () => ({ value: { command: 'panel' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('env.get', () => ({ value: '/home/u' }))
   on('process.run', async (_, e) => {
     runs.push([...e.argv])
     const args = e.argv.slice(1).join(' ')
-    const r = e.argv[0] === 'grep' ? await grep() : await answer(args)
+    const r = await answer(args)
     return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...r } }
   })
   return runs
@@ -373,7 +364,6 @@ test('the poll reloads the active git tab only while the pane is shown', async (
   const runs = wire(on, args => (args.startsWith('rev-parse') ? { stdout: '/repo\n' } : args.startsWith('--no-optional-locks status') ? { stdout: STATUS } : {}), () => panes)
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.key({ key: 'tab' })
   const git = () => runs.filter(r => r[0] === 'git')
   const tick = async () => {
     runs.length = 0
@@ -394,15 +384,15 @@ test('the poll reloads the active git tab only while the pane is shown', async (
   await ui.unmount()
 })
 
-test('the fallback list draws the todos as buttons on a surface without Client', async ($, on) => {
+test('the fallback draws the files rows as plain text on a surface without Client', async ($, on) => {
   on('clock.every', () => ({ value: undefined }))
-  wire(on)
+  wire(on, repo)
   await start($)
   for (const surface of ['mobile', 'vscode'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ type: 'Text', text: '1 pending' })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: /Ship it/ })).toBeTruthy()
-    expect(await ui.find({ type: 'Button' })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: 'files 5' })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: 'U conflict.ts' })).toBeTruthy()
+    expect(await ui.find({ type: 'Button' })).toBeUndefined()
     await ui.unmount()
   }
 })
@@ -412,7 +402,6 @@ test('the pane shows the files tab\'s load error in a directory that is not a re
   wire(on, args => (args.startsWith('rev-parse') ? { exitCode: 128, stderr: 'fatal: not a git repository\n' } : {}))
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.key({ key: 'tab' })
   expect(await ui.find({ type: 'Text', text: /git rev-parse: fatal: not a git repository/, in: 'panel' })).toBeTruthy()
   await ui.unmount()
 })
@@ -434,7 +423,6 @@ test('a cut git show is marked; a cut diff already holding a more joins both mar
   expect(files.detail(row.id!)!.more).toBe('2 more lines · output cut at 4 MiB')
 })
 
-const TICK_FAILED = 'panel: grep output too large (over 4 MiB)'
 const toastsOf = (on: On) => {
   const toasts: string[] = []
   on('ui.toast', (_, e) => {
@@ -444,23 +432,6 @@ const toastsOf = (on: On) => {
   return toasts
 }
 
-test('a todo refresh that keeps failing toasts once; a success in between toasts the same failure again', async ($, on) => {
-  const clock = mock.clock(on)
-  const toasts = toastsOf(on)
-  let big = true
-  wire(on, undefined, undefined, () => ({ stdout: ORG_LINE, isStdoutTruncated: big }))
-  await start($)
-  await clock.advance(3000)
-  await clock.advance(3000)
-  expect(toasts).toEqual([TICK_FAILED])
-  big = false
-  await clock.advance(3000)
-  expect(toasts).toEqual([TICK_FAILED])
-  big = true
-  await clock.advance(3000)
-  expect(toasts).toEqual([TICK_FAILED, TICK_FAILED])
-})
-
 // A hook that throws is skipped, so the broken answer is a non-list: reading it throws, as a rejection would.
 test('a ui.panes that rejects ends the tick without git and does not throw out of it: the next tick runs', async ($, on) => {
   const clock = mock.clock(on)
@@ -468,7 +439,6 @@ test('a ui.panes that rejects ends the tick without git and does not throw out o
   const runs = wire(on, args => (args.startsWith('rev-parse') ? { stdout: '/repo\n' } : args.startsWith('--no-optional-locks status') ? { stdout: STATUS } : {}), () => (broken ? (42 as never) : [SHOWN]))
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.key({ key: 'tab' })
   const git = () => runs.filter(r => r[0] === 'git')
   broken = true
   runs.length = 0
@@ -481,42 +451,23 @@ test('a ui.panes that rejects ends the tick without git and does not throw out o
   await ui.unmount()
 })
 
-test('a fallback button whose completion fails toasts the error instead of leaving it unhandled', async ($, on) => {
-  on('clock.every', () => ({ value: undefined }))
-  const toasts = toastsOf(on)
-  // A read that answers a non-string makes complete() reject (a hook that throws is skipped, not rejected).
-  on('fs.read', () => ({ value: 42 as never }))
-  wire(on)
-  await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'mobile' })
-  await ui.press({ key: 'todo-0' })
-  expect(toasts.filter(t => t.startsWith('panel: '))).toHaveLength(1)
-  await ui.unmount()
-})
-
 /** The fixture repository's git, by argv prefix, with a six-line diff for any file. */
 const DIFF6 = ['diff --git a/x b/x', '@@ -1,0 +1,6 @@', ...Array.from({ length: 6 }, (_, i) => `+l${i}`), ''].join('\n')
 const repo = (args: string): Run => ({ stdout: ([...gitAnswers, ['--literal-pathspecs diff', DIFF6]] as Array<[string, string]>).find(([k]) => args.startsWith(k))?.[1] ?? '' })
 const MOVES = ['add', 'restore', 'switch']
 
-test('a forged act (an unlisted path, ../x, an unknown group, an unlisted sha or todo) runs no git command and writes nothing', async ($, on) => {
+test('a forged act (an unlisted path, ../x, an unknown group or an unlisted sha) runs no git command', async ($, on) => {
   on('clock.every', () => ({ value: undefined }))
   const runs = wire(on, repo)
-  let writes = 0
-  on('fs.write', () => {
-    writes += 1
-    return { value: undefined }
-  })
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const forged: Array<[number, string, string]> = [
-    [1, 's', 'unstaged:secret.txt'],
-    [1, 's', 'unstaged:../x'],
-    [1, 's', 'untracked:../x'],
-    [1, 's', 'bogus:both.ts'],
-    [1, 's', 'staged:dir with space/un staged.md'],
-    [2, 'enter', 'deadbee'],
-    [0, 'enter', '/etc/passwd:1'],
+    [0, 's', 'unstaged:secret.txt'],
+    [0, 's', 'unstaged:../x'],
+    [0, 's', 'untracked:../x'],
+    [0, 's', 'bogus:both.ts'],
+    [0, 's', 'staged:dir with space/un staged.md'],
+    [1, 'enter', 'deadbee'],
   ]
   let seq = 0
   for (const [tab, key, id] of forged) {
@@ -524,17 +475,18 @@ test('a forged act (an unlisted path, ../x, an unknown group, an unlisted sha or
     await ui.post({ view: { tab, filter: '', id }, act: { key, id, seq: ++seq } })
     expect([id, runs.filter(r => MOVES.some(m => r.includes(m)))]).toEqual([id, []])
   }
-  expect(writes).toBe(0)
   // A listed row still acts, under the filter the Client listed it with.
   runs.length = 0
-  await ui.post({ view: { tab: 1, filter: 'staged.md', id: 'unstaged:dir with space/un staged.md' }, act: { key: 's', id: 'unstaged:dir with space/un staged.md', seq: ++seq } })
+  await ui.post({ view: { tab: 0, filter: 'staged.md', id: 'unstaged:dir with space/un staged.md' }, act: { key: 's', id: 'unstaged:dir with space/un staged.md', seq: ++seq } })
   expect(runs.filter(r => MOVES.some(m => r.includes(m)))).toEqual([['git', '--literal-pathspecs', 'add', '--', 'dir with space/un staged.md']])
-  // A view whose id is past the cap is refused whole, as an over-long filter is: the pane (on todo) keeps the
-  // files view and draws no rows until a view with a short id brings todo back.
+  // A view whose id is past the cap is refused whole, as an over-long filter is: the pane (on log) keeps the
+  // log view and its rows until a view with a short id brings files, which the Client on log does not draw.
+  await ui.key({ key: 'tab' })
+  expect(await ui.find({ type: 'Text', text: /18ace7a/, in: 'panel' })).toBeTruthy()
   await ui.post({ view: { tab: 0, filter: '', id: 'x'.repeat(5000) } })
-  expect(await ui.find({ type: 'Text', text: ' Ship it', in: 'panel' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /18ace7a/, in: 'panel' })).toBeTruthy()
   await ui.post({ view: { tab: 0, filter: '', id: 'x' } })
-  expect(await ui.find({ type: 'Text', text: ' Ship it', in: 'panel' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /18ace7a/, in: 'panel' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -572,23 +524,23 @@ test('a failed numstat fails the files load with git\'s first line instead of dr
 test('a poll tick still running when the next one is due is not stacked under it', async ($, on) => {
   const clock = mock.clock(on)
   let slow = false
-  let greps = 0
-  wire(on, undefined, () => [], async () => {
-    greps += 1
+  let asks = 0
+  wire(on, undefined, async () => {
+    asks += 1
     if (slow) await clock.sleep(5000)
-    return { stdout: ORG_LINE }
+    return []
   })
   await start($)
   slow = true
-  greps = 0
+  asks = 0
   await clock.advance(3000)
-  expect(greps).toBe(1)
-  // Due again while the first is still waiting on its grep: skipped.
+  expect(asks).toBe(1)
+  // Due again while the first is still waiting on its panes(): skipped.
   await clock.advance(3000)
-  expect(greps).toBe(1)
+  expect(asks).toBe(1)
   slow = false
   await clock.advance(3000)
-  expect(greps).toBe(2)
+  expect(asks).toBe(2)
 })
 
 test('a post does not wait on a slow git load: the pane says loading until it ends, then draws the rows', async ($, on) => {
@@ -608,6 +560,8 @@ test('a post does not wait on a slow git load: the pane says loading until it en
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.resize({ columns: 60, rows: 30 })
   slow = true
+  // Away to log and back: files becomes active again and is loaded again, on the slow git.
+  await ui.key({ key: 'tab' })
   await ui.key({ key: 'tab' })
   expect(await ui.find({ type: 'Text', text: 'loading…', in: 'panel' })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: 'staged', in: 'panel' })).toBeUndefined()
@@ -624,7 +578,6 @@ test('the files filter: typed, backspaced and closed, the rows and the counter f
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.resize({ columns: 60, rows: 30 })
-  await ui.key({ key: 'tab' })
   expect(await ui.find({ type: 'Text', text: '1 / 7', in: 'panel' })).toBeTruthy()
   await ui.key({ key: '/' })
   for (const key of ['c', 'o', 'x']) await ui.key({ key })
@@ -652,7 +605,6 @@ test('the full diff: enter opens it, j scrolls it, enter goes back to the list w
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.resize({ columns: 60, rows: 30 })
-  await ui.key({ key: 'tab' })
   await ui.key({ key: 'j' })
   expect(await ui.find({ type: 'Text', text: '2 / 7', in: 'panel' })).toBeTruthy()
   await ui.key({ key: 'return' })
@@ -681,12 +633,11 @@ test('an act whose row a poll reload removed first is refused with a notice, and
   })
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.key({ key: 'tab' })
   changed = true
   // The tick's reload of the files tab hangs on git; the act is posted meanwhile and queues behind it.
   await clock.advance(3000)
   runs.length = 0
-  await ui.post({ view: { tab: 1, filter: '', id: GONE }, act: { key: 's', id: GONE, seq: 1 } })
+  await ui.post({ view: { tab: 0, filter: '', id: GONE }, act: { key: 's', id: GONE, seq: 1 } })
   await clock.advance(1000)
   expect(runs.filter(r => MOVES.some(m => r.includes(m)))).toEqual([])
   expect(toasts).toContain('row changed, nothing done')
@@ -717,6 +668,7 @@ test('a drain that fails toasts once and clears loading; the next drain works', 
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.resize({ columns: 60, rows: 30 })
+  await ui.key({ key: 'tab' })
   slow = true
   await ui.key({ key: 'tab' })
   expect(await ui.find({ type: 'Text', text: 'loading…', in: 'panel' })).toBeTruthy()
@@ -795,7 +747,6 @@ test('a drain that fails on a poll tick toasts and leaves no loading', async ($,
   })
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.key({ key: 'tab' })
   // The tick's reload draws other rows, so the drain writes the state, and that write fails.
   empty = true
   breakNext = true
