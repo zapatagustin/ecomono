@@ -1,15 +1,13 @@
-// The three tabs of the omp side panel against real files: a temp git repo for files and log, fixture todo files
-// for todo. The Host is a fake that runs git for real (spawnSync) and records editor opens and notices. Plain
-// assert script; the extension's registration of /panel, /org-todo, alt+e and alt+w is pinned at the end.
-import { dir, makeCtx, makePi, makeTheme, tick, withEnv } from "./fake-pi.ts"
+// The two tabs of the omp side panel against real files: a temp git repo for files and log. The Host is a fake that
+// runs git for real (spawnSync) and records editor opens and notices. Plain assert script; the extension's
+// registration of /panel and alt+w is pinned at the end.
+import { dir, makeCtx, makePi, makeTheme, tick } from "./fake-pi.ts"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import * as core from "../../opencode/tui-plugins/org-todo/core.ts"
 import { openPanel } from "../extensions/ecomono/panel/panel.ts"
 import { REPO, ecomono } from "../extensions/ecomono/index.ts"
-import { startOrgTodo, todoTab } from "../extensions/ecomono/org-todo.ts"
 import { filesTab } from "../extensions/ecomono/panel/files.ts"
 import { logTab } from "../extensions/ecomono/panel/log.ts"
 import type { Detail, Host, Row, Tab } from "../extensions/ecomono/panel/model.ts"
@@ -295,74 +293,6 @@ const texts = (tab: Tab, filter = "") => tab.rows(filter).map((r) => (r.kind ===
   assert.equal(git(cwd, "branch", "--show-current").trim(), "", "still detached: nothing was switched")
 }
 
-// ---- todo: enter flips, e opens ------------------------------------------------------------------------------
-
-{
-  // A main TUI session over <cwd>/docs and a symlinked org directory, with the real grep.
-  const cwd = dir("project")
-  const docs = join(cwd, "docs")
-  mkdirSync(docs)
-  const realOrg = dir("real-org")
-  const org = join(dir("links"), "org")
-  symlinkSync(realOrg, org)
-  writeFileSync(join(docs, "a.md"), "# t\n- [ ] one\n- [ ] two")
-  writeFileSync(join(realOrg, "b.org"), "* TODO three\r\n* DONE x\r\n")
-  let greps = 0
-  await withEnv({ ECOMONO_ORG_DIR: org }, async () => {
-    const { pi } = makePi({
-      exec: (command, args) => {
-        greps++
-        const r = spawnSync(command, args, { encoding: "utf8" })
-        return { stdout: r.stdout, stderr: r.stderr, code: r.status, killed: false }
-      },
-    })
-    const ctx = makeCtx({ cwd, mode: "tui", hasUI: true })
-    const handle = startOrgTodo(pi, ctx, core)
-    await tick()
-    const host = makeHost(cwd)
-    const tab = todoTab(core, handle, host)
-    assert.equal(tab.title(), "todo 3")
-    const rows = texts(tab)
-    assert.deepEqual(rows.slice(0, 3), ["# a.md 2", "○ one :2", "○ two :3"])
-    assert.equal(rows[3], "# b.org 1")
-    const one = tab.rows("")[1]!.id!
-    assert.equal(tab.detail(one)!.title, `${join(docs, "a.md")}:2`)
-    assert.deepEqual(tab.detail(one)!.lines, [{ no: 2, text: "- [ ] one", kind: "hit" }], "before the file is read: the todo's own line")
-    await tab.prefetch!(one)
-    assert.deepEqual(tab.detail(one)!.lines, [{ no: 1, text: "# t" }, { no: 2, text: "- [ ] one", kind: "hit" }, { no: 3, text: "- [ ] two" }], "then its neighbours in the file, the todo marked")
-
-    // enter flips the line in place (no trailing newline kept, CRLF kept, symlink written through).
-    // A flip does not rescan in act: the panel's `refresh` action runs load(), which does.
-    let scans = greps
-    assert.deepEqual(await tab.act("enter", tab.rows("")[1]!.id!), { kind: "refresh" })
-    assert.equal(greps, scans, "act does not rescan after a flip")
-    assert.equal(readFileSync(join(docs, "a.md"), "utf8"), "# t\n- [x] one\n- [ ] two")
-    await tab.load()
-    assert.ok(greps > scans, "load rescans")
-    assert.equal(tab.title(), "todo 2")
-    assert.deepEqual(await tab.act("enter", tab.rows("")[3]!.id!), { kind: "refresh" })
-    await tab.load()
-    assert.equal(readFileSync(join(realOrg, "b.org"), "utf8"), "* DONE three\r\n* DONE x\r\n")
-    assert.ok(lstatSync(org).isSymbolicLink())
-    // The file changed since the scan: refused, with a notice, and the panel reloads.
-    const id = tab.rows("")[1]!.id!
-    writeFileSync(join(docs, "a.md"), "# t\n- [x] one\n- [ ] two, edited")
-    scans = greps
-    const refused = await tab.act("enter", id)
-    assert.equal(greps, scans, "act does not rescan: the refresh action's load() does")
-    assert.equal(refused.kind, "refresh")
-    assert.ok((refused as any).notice.includes("changed on disk"))
-    await tab.load() // what the panel does after the notice
-    assert.ok(greps > scans, "load rescans")
-    assert.equal(tab.rows("")[1]!.text, "○ two, edited", "the rows are the file as it is now")
-    assert.equal(readFileSync(join(docs, "a.md"), "utf8"), "# t\n- [x] one\n- [ ] two, edited")
-    // e opens the editor at the todo's line and closes.
-    assert.deepEqual(await tab.act("e", tab.rows("")[1]!.id!), { kind: "close" })
-    assert.deepEqual(host.opened.at(-1), [join(docs, "a.md"), 3])
-    assert.deepEqual(ctx.recorded.setStatus.at(-1), ["org-todo", "todo 1"])
-  })
-}
-
 // ---- files: a diff without hunks says what it is; an untracked file shows its first lines --------------------------
 
 {
@@ -620,36 +550,27 @@ const texts = (tab: Tab, filter = "") => tab.rows(filter).map((r) => (r.kind ===
   writeFileSync(join(cwd, "new.md"), "# n\n") // untracked
   const docs = join(cwd, "docs")
   mkdirSync(docs)
-  writeFileSync(join(docs, "a.md"), "# t\n- [ ] one\n- [ ] decide the foot fallback with a rather long todo title that must be cut\n- [ ] two\n")
-  const org = dir("panel-org")
-  await withEnv({ ECOMONO_ORG_DIR: org }, async () => {
-    const { pi } = makePi({
-      exec: (command, args) => {
-        const r = spawnSync(command, args, { encoding: "utf8" })
-        return { stdout: r.stdout, stderr: r.stderr, code: r.status, killed: false }
-      },
-    })
-    const handle = startOrgTodo(pi, makeCtx({ cwd, mode: "tui", hasUI: true }), core)
-    await tick()
+  writeFileSync(join(docs, "a.md"), "# a\n") // untracked
+  {
     const host = makeHost(cwd)
     /** The line as plain text: theme tags, reverse video escapes and bg tags out. */
     const text = (l: string): string => l.replace(/<\/?\w+>/g, "").replace(/\x1b\[(?:7|27)m/g, "")
     const open = async (initial: number, columns: number, rows = 40, shows?: string) => {
       const ctx = makeCtx({ mode: "tui", hasUI: true, terminal: { rows, columns }, theme: makeTheme(true) })
-      void openPanel(ctx, [todoTab(core, handle, host), filesTab(host), logTab(host)], initial)
+      void openPanel(ctx, [filesTab(host), logTab(host)], initial)
       for (let i = 0; i < 40 && !ctx.recorded.custom.at(-1)?.component; i++) await tick()
       const c = ctx.recorded.custom.at(-1)!.component
       const out = (): string[] => c.render(columns) as string[]
       // The open-time loads are done once the strip shows every count; `shows` is a line of the detail to wait for.
-      await until(() => ["todo 3", "files 5", "log 5"].every((n) => text(out()[0]!).includes(n)), "every tab's count in the strip")
+      await until(() => ["files 5", "log 5"].every((n) => text(out()[0]!).includes(n)), "every tab's count in the strip")
       if (shows) await until(() => out().some((l) => text(l).includes(shows)), `${JSON.stringify(shows)} on screen`)
       return { c, out, wait: (what: string) => until(() => out().some((l) => text(l).includes(what)), `${JSON.stringify(what)} on screen`) }
     }
 
-    // Every tab shows its count at once, including the two that were never visited; the active tab is a solid block.
-    const files = await open(1, 46, 40, "+line 1 edited")
+    // Every tab shows its count at once, including the one never visited; the active tab is a solid block.
+    const files = await open(0, 46, 40, "+line 1 edited")
     let out = files.out().map(text)
-    assert.equal(out[0], "│  todo 3 │ files 5 │ log 5              1 / 5")
+    assert.equal(out[0], "│  files 5 │ log 5" + " ".repeat(23) + "1 / 5")
     assert.ok(files.out()[0]!.includes("\x1b[7m<accent> files 5 </accent>\x1b[27m"), "the active tab is a solid block")
     assert.ok(files.out().every((l: string) => Bun.stringWidth(l.replace(/<\/?\w+>/g, "")) === 46), "every line is as wide as the panel")
 
@@ -695,35 +616,14 @@ const texts = (tab: Tab, filter = "") => tab.rows(filter).map((r) => (r.kind ===
     assert.ok(moved[7]!.includes("\x1b[7m<accent>> M a.ts") && moved[7]!.endsWith("</accent>\x1b[27m"), moved[7])
 
     // 40 cells: nothing dropped from the key bar, every line as wide as the panel.
-    const narrow = await open(1, 40)
+    const narrow = await open(0, 40)
     assert.ok(narrow.out().every((l: string) => Bun.stringWidth(l.replace(/<\/?\w+>/g, "")) === 40))
-    assert.ok(narrow.out().map(text)[0]!.startsWith("│  todo 3 │ files 5 │ log 5"), text(narrow.out()[0]!))
+    assert.ok(narrow.out().map(text)[0]!.startsWith("│  files 5 │ log 5"), text(narrow.out()[0]!))
     assert.ok(narrow.out().map(text).slice(-6).join(" ").includes("tab"))
     assert.ok(narrow.out().map(text).slice(-6).some((l: string) => l.includes(" s  stage/unstage")), "s toggles, and the bar says both verbs, uncropped")
 
-    // The todo tab: free text cut at a word, `file:line` title, the file's neighbouring lines, the todo's own line a block.
-    const todo = await open(0, 46)
-    todo.c.handleInput("j")
-    await todo.wait("│    1 │ # t")
-    out = todo.out().map(text)
-    const item = out.findIndex((l: string) => l.includes("decide the foot"))
-    assert.match(out[item]!, /^│ > ○ decide the foot fallback with a… +:3 *$/, "cut on a word boundary, no half word before the ellipsis")
-    const trule = out.findIndex((l: string, i: number) => i > item && l.startsWith("│ ──────"))
-    assert.match(out[trule + 1]!, /^│ …?\/?.*docs\/a\.md:3 *$/, "the title is file:line")
-    assert.ok(todo.out()[trule + 1]!.includes("<accent>"))
-    const first = out.findIndex((l: string, i: number) => i > trule && l.startsWith("│    1 │ # t"))
-    assert.ok(first > trule, "the numbered lines start after the title")
-    assert.deepEqual(out.slice(first, first + 4).map((l: string) => l.replace(/ +$/, "")), [
-      "│    1 │ # t",
-      "│    2 │ - [ ] one",
-      "│    3 │ - [ ] decide the foot fallback with …",
-      "│    4 │ - [ ] two",
-    ], "the neighbouring lines of the file, numbered")
-    assert.ok(todo.out()[first + 2]!.includes("\x1b[7m") && !todo.out()[first + 1]!.includes("\x1b[7m"), "the todo's own line is the highlighted one")
-    assert.equal(out[first + 4]!.trim(), "│", "no phantom line after the file's last newline")
-
     // The log tab: graph, short sha, chips in lane colors (the current branch in the accent), the subject.
-    const log = await open(2, 61, 40, " · ")
+    const log = await open(1, 61, 40, " · ")
     out = log.out().map(text)
     // The detail of the selected commit: the short sha and its branch names as the title, author and date dim.
     const title = out.findIndex((l: string) => /^│ [0-9a-f]{7} {3}master\s*$/.test(l))
@@ -743,18 +643,16 @@ const texts = (tab: Tab, filter = "") => tab.rows(filter).map((r) => (r.kind ===
     assert.ok(strip(feature).includes("<mdLink>│</mdLink> <success>●</success>") && strip(feature).includes("<success> feature/x </success> feature commit"), strip(feature))
     for (const l of rows) assert.ok(!/<accent>[│├┤┘┐●]/.test(l), "the accent never lands on a lane glyph")
     // The subject is the part that gives way, never the graph or the chips.
-    const tight = await open(2, 40)
+    const tight = await open(1, 40)
     const t40 = tight.out().find((l: string) => l.includes("<success> feature/x </success>"))!
     assert.match(strip(t40), /<success> feature\/x <\/success> feature( commit)?…?\s*$/, "the chip stays whole, the subject is what is cut")
 
     // The real tabs' key bars at 40 cells: every key with its full label, the panel's own keys too; the
-    // bars take exactly the rows pinned here (todo 3, files and log 4), so a growth is caught.
+    // bars take exactly the rows pinned here (files and log 4), so a growth is caught.
     const PANEL = [["/", "filter"], ["j/k", "move"], ["tab", "next tab"], ["esc", "close"]]
-    const ROWS_TODO = 3
     for (const [index, keys, max] of [
-      [0, [["enter", "done"], ["e", "nvim"]], ROWS_TODO],
-      [1, [["enter", "nvim"], ["s", "stage/unstage"], ["d", "nvim@hunk"]], 4],
-      [2, [["enter", "switch/nvim"], ["a", "all branches"], ["d", "nvim 1st file"]], 4],
+      [0, [["enter", "nvim"], ["s", "stage/unstage"], ["d", "nvim@hunk"]], 4],
+      [1, [["enter", "switch/nvim"], ["a", "all branches"], ["d", "nvim 1st file"]], 4],
     ] as Array<[number, string[][], number]>) {
       const lines = (await open(index, 40)).out().map(text).slice(-8)
       const first = lines.findIndex((l: string) => l.includes(`  ${keys[0]![0]}  ${keys[0]![1]}`))
@@ -762,19 +660,19 @@ const texts = (tab: Tab, filter = "") => tab.rows(filter).map((r) => (r.kind ===
       assert.equal(lines.length - first, max, `tab ${index}: key bar of ${lines.length - first} rows, expected ${max}`)
       for (const [k, label] of [...keys, ...PANEL]) assert.ok(lines.slice(first).some((l: string) => l.includes(`${k}  ${label}`)), `tab ${index}: ${k} ${label}`)
     }
-  })
+  }
 }
 
-// ---- /panel, /org-todo, alt+e and alt+w are registered at load; without a session they say why -------------
+// ---- /panel and alt+w are registered at load; without a session they say why --------------------------------
 
 {
   const { pi, calls } = makePi()
   ecomono({ repo: REPO })(pi)
-  assert.deepEqual(calls.commands.map(([name]) => name), ["panel", "org-todo"])
-  assert.deepEqual(calls.shortcuts.map(([key]) => key), ["alt+e", "alt+w"])
+  assert.deepEqual(calls.commands.map(([name]) => name), ["panel"])
+  assert.deepEqual(calls.shortcuts.map(([key]) => key), ["alt+w"])
   const ctx = makeCtx({ mode: "tui", hasUI: true })
   await calls.commands[0]![1].handler("files", ctx)
-  await calls.shortcuts[1]![1].handler(ctx)
+  await calls.shortcuts[0]![1].handler(ctx)
   assert.equal(ctx.recorded.custom.length, 0)
   assert.equal(ctx.recorded.notify.filter(([t]: [string]) => t.includes("main TUI session only")).length, 2)
 }

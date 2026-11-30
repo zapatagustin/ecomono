@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The Claude Code pane (claude/plugins/org-todo) draws the same git panel as the omp extension, with the same
+# The Claude Code pane (claude/plugins/panel) draws the same git panel as the omp extension, with the same
 # parsers. The plugin loader refuses imports from outside the plugin folder, so the parsers and the text
-# sanitiser are copied into claude/plugins/org-todo/hooks/git.ts, between `// <<< copied: <file>` and
+# sanitiser are copied into claude/plugins/panel/hooks/git.ts, between `// <<< copied: <file>` and
 # `// >>> copied: <file>` lines. A fix to the omp original that never reaches the copy is a parser that reads
 # git one way in one host and another way in the other, and nothing would say so.
 #
@@ -13,7 +13,7 @@
 # a package outside the plugin folder (or the panel's parsers move into a package both hosts install), import
 # them in both places and delete this script and the copy.
 #
-# Not covered: code ported by hand into claude/plugins/org-todo/hooks/tabs.ts outside any copied region, as it
+# Not covered: code ported by hand into claude/plugins/panel/hooks/tabs.ts outside any copied region, as it
 # differs from omp's in shape (the Host, the theme keys): `repoRoot` (omp panel/git.ts), `color` and
 # `firstLine` (omp panel/files.ts and log.ts), `LANES` and `laneSpans` (omp panel/log.ts). A fix to one of
 # those in omp reaches the pane only by hand.
@@ -21,7 +21,7 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 
-COPY=claude/plugins/org-todo/hooks/git.ts
+COPY=claude/plugins/panel/hooks/git.ts
 
 # region <source file> -- the lines of $COPY between its markers for that file; nothing unless both are there,
 # so a region whose closing marker is gone is missing, not one that runs to the end of the file.

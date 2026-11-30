@@ -245,7 +245,7 @@ const Panel: ClientModule<PanelProps, State> = (p, surface) => {
     const out = lines.map(l => {
       const gutter = numbered ? ` ${l.no === undefined ? ' '.repeat(noW) : String(l.no).padStart(noW)} │ ` : ''
       const look =
-        l.kind === 'add' ? { backgroundColor: 'diffAdded' } : l.kind === 'del' ? { backgroundColor: 'diffRemoved' } : l.kind === 'hit' ? { backgroundColor: ACCENT, color: 'inverseText' } : l.kind === 'hunk' ? { color: ACCENT } : {}
+        l.kind === 'add' ? { backgroundColor: 'diffAdded' } : l.kind === 'del' ? { backgroundColor: 'diffRemoved' } : l.kind === 'hunk' ? { color: ACCENT } : {}
       return (
         <Box flexDirection="row" width={W} height={1}>
           {gutter && <Text dimColor>{gutter}</Text>}

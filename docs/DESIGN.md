@@ -862,7 +862,6 @@ rather than copied from its own subdirectory.
 | `opencode/opencode.json` `permission.read` entries with value `deny` | path-tool deny globs, parsed lazily | OpenCode |
 | `claude/agents/<name>.md` `tools:` | per-agent memory allowlist, parsed lazily, cached | Claude |
 | `opencode/plugins/storage/*.ts` | prompt capture, dynamic import | OpenCode memory |
-| `opencode/tui-plugins/org-todo/core.ts` | `PATTERN`, `parse` for the org-todo panel; `rank`, `flipLine` for omp's todo status and tab | OpenCode TUI and omp |
 
 Two path resolvers exist on purpose, one per host. The OpenCode receipt gate keeps its copy of OpenCode's
 `resolvePath` and the omp extension mirrors omp's `normalizePathLikeInput` + `expandPath` + `resolveToCwd`
@@ -1000,8 +999,8 @@ either way the call was refused, so only the refusal text changes. This is not a
     PATH (three gate scripts exit 0 silently without it), a one-time warning when
     `~/.claude/skills/ecomono-sdd-shared` is missing, the startup banner (the wallpaper's engraving, as an inline image when the terminal draws one (kitty, iTerm2, sixel; the
     PNG nixos-config builds, handed over in `ECOMONO_OMP_BANNER`), else a block-glyph cut; a widget above the editor, retired by the
-    first prompt), the todo scan and the side panel, prompt capture.
-    `session_shutdown` closes the memory DB. The scan, the panel and their parser are imported on first use from `REPO`, inside their own
+    first prompt), the side panel, prompt capture.
+    `session_shutdown` closes the memory DB. The panel's modules are imported on first use from `REPO`, inside their own
     `safe()`: a static import that failed would fail the whole extension and every gate with it.
 
 ### Settings mapping
@@ -1029,7 +1028,6 @@ Every key of `claude/settings.template.json` and `opencode/cli.json`, and the ho
 | `theme: gruvbox` | omp follows the terminal |
 | `opencode-subagent-statusline` | the native `subagents` segment, opt-in |
 | `cyndaquill.tsx` | skipped: omp has no home-logo slot |
-| `org-todo.tsx` | a `todo N` status entry sharing `org-todo/core.ts`, plus the `todo` tab of the side panel (`/panel`, `alt+e`), which marks a todo done as the Claude Code pane does; the `files` and `log` tabs (`alt+w`) have no OpenCode counterpart |
 
 | `opencode/opencode.json` | omp |
 |---|---|
@@ -1064,7 +1062,7 @@ to hide them.
 | Secret path gating | In-extension: the deny globs parsed at load, `Bun.Glob`, every omp path form, plus the read and search post-checks. No subprocess per read. Bash keeps the script. |
 | `PI_CODING_AGENT_DIR` and profiles | `install.sh` honours `PI_CODING_AGENT_DIR`, else `$HOME/${PI_CONFIG_DIR:-.omp}/agent`; a named profile is a re-run with its directory. The flake hardcodes `.omp/agent`. |
 | omp-only machines | Not a v1 target. The extension has no `~/.claude/hooks` dependency and warns once when `~/.claude/skills/ecomono-sdd-shared`, the remaining prose dependency, is missing. |
-| org-todo and prompt capture | Both shipped at OpenCode parity as optional, independently droppable slices. |
+| Prompt capture | Shipped at OpenCode parity as an optional, independently droppable slice. |
 | `jq` on Nix | The flake adds `pkgs.jq` to `home.packages`, next to `nodejs` and `bun`. The gate scripts run from the harness's own `PATH`, which the activation scripts' `${pkgs.jq}` does not reach, and three of them exit 0 silently without it, so a missing `jq` turns them off with no trace but the extension's one warning at session start. A user package is the smallest thing that puts it on that `PATH`; wrapping each script with an absolute `jq` would fork the scripts per platform. |
 
 ### Deferred, with triggers
@@ -1112,7 +1110,7 @@ Not covered by the smoke, and so resting on the fake-pi tests (events built by h
 mirror table: the read post-check (`details.{suffixResolution,displayReadTargets,resolvedPath,isDirectory}`), the
 search post-check (`details.{files,fileMatches,binaryMatches,fileReplacements,hits,lexicalFallback,parseErrors}`)
 and the `details` it replaces, the resolve result withhold (`write` `details.xdev.inner.sourceResultDetails`), the
-`sourceSession` deny, edit and `ast_edit` inputs, prompt capture, the compaction style, the todo status and the `ui.confirm` flow. The
+`sourceSession` deny, edit and `ast_edit` inputs, prompt capture, the compaction style and the `ui.confirm` flow. The
 upgrade protocol in the README starts here. Ranges are relative to the omp, pi-tui and pi-utils package sources and
 to the tagged pi-edit repository; the `ecomono:` comments in `omp/extensions/ecomono/index.ts` cite them at the code
 that mirrors them.
@@ -1189,7 +1187,7 @@ to 18.22.0. The cited extension API code (the handler budget, the `details` fall
   push (the persona-tail row of the deferred table).
 
 Every other cited range moved without a content change and was re-pinned, `sdk.ts:4454` in `test_contract.ts`
-(now 4663) included. `alt+e` and `alt+w` are bound by no omp app keybinding and are not reserved shortcuts at v18.22.0 (`alt+e` is in neither `app-keybindings.ts` nor `pi-tui`'s `keybindings.ts` defaults nor the runner's reserved set, `extensibility/extensions/runner.ts:1455`; `alt+o` is `app.links.hint`, so it was skipped; the todo key left `alt+t` because the terminal multiplexers bind it).
+(now 4663) included. `alt+w` is bound by no omp app keybinding and is not a reserved shortcut at v18.22.0 (the runner's reserved set is `extensibility/extensions/runner.ts:1455`; `alt+o` is `app.links.hint`, so it was skipped).
 
 Previous re-diff, omp rev ebb4fcf to 650f3a1 (github can1357/oh-my-pi, tag v18.16.0, which is the installed version, so the
 tested version moves from 18.15.0 to 18.16.0). No change to the extension API (`extensibility/` differs only in the
@@ -1240,7 +1238,7 @@ changed lies outside them.
 
 | Spike | Result | Consumed as |
 |---|---|---|
-| 1, imports | Both layouts of the extension behind symlinks into a read-only tree resolve. `route: static`: relative static imports across trees work. `cjs: createRequire`: the CommonJS compressor loads through `createRequire` with a computed path. | Static imports for `STYLE`, the hook runner and the org-todo core; `createRequire` for the compressor. Prompt capture stays dynamic regardless, so a storage fault cannot stop the gates loading. |
+| 1, imports | Both layouts of the extension behind symlinks into a read-only tree resolve. `route: static`: relative static imports across trees work. `cjs: createRequire`: the CommonJS compressor loads through `createRequire` with a computed path. | Static imports for `STYLE` and the hook runner; `createRequire` for the compressor. Prompt capture stays dynamic regardless, so a storage fault cannot stop the gates loading. |
 | 2, memory | MCP server instructions reached the system prompt. Two call shapes stored a row: `write` to `xd://mcp__ecomono_memory_mem_save` with a JSON body (observation 1) and the bare tool `mcp__ecomono_memory_mem_save` (observation 2). The `xd://` write fires `tool_call` for the outer `write`, then again with the inner name `mcp__ecomono_memory_mem_save` and the JSON body as input, before the outer `tool_result`. Skill previews observed: `ecomono-commit` "Ultra-compressed commit message generator.", `ecomono-tdd` "Write the failing check before the implementation." | The memory guard keys on the inner tool name; the `xd://` path-guard fallback was not needed. |
 | 3, tiers | Confirmed, no fallback. A spawn with patterns `["sonnet"]` and a spawn that inherits (`["fakellm/fake-1"]`, `modelRole` null) both resolved the handler's `@task` through `modelRoles.task`. `task` ran as an async background job, so the mock parent had to call `wait` to collect it before the spawn event fired. | `before_subagent_spawn` returns the role; the smoke's spawn scenario scripts the `wait`. |
 | 4, semantics | A throwing `tool_call` handler becomes a block (`Extension ... failed: ...`). A headless `confirm` returns false. The first block wins and a blocked call has no `tool_result`. A `tool_result` replacement of `content` with `isError` reaches the model. | The `safe()` wrapper, the fake-pi harness semantics, the read post-check (no ceiling fallback was taken). |

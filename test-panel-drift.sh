@@ -12,7 +12,7 @@ repo=$PWD
 fixture=$(mktemp -d) || exit 1
 trap 'rm -rf "$fixture"' EXIT
 
-copy=claude/plugins/org-todo/hooks/git.ts
+copy=claude/plugins/panel/hooks/git.ts
 git_src=omp/extensions/ecomono/panel/git.ts
 text_src=omp/extensions/ecomono/panel/text.ts
 

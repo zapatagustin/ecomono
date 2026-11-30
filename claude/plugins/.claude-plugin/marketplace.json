@@ -2,6 +2,6 @@
   "name": "ecomono",
   "owner": { "name": "ecomono" },
   "plugins": [
-    { "name": "org-todo", "source": "./org-todo", "description": "Pending todos from ~/work/org and <cwd>/docs in a pane" }
+    { "name": "panel", "source": "./panel", "description": "Git pane: working tree and commit graph" }
   ]
 }

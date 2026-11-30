@@ -46,9 +46,9 @@ const H = "0000000000000000000000000000000000000000"
 // ---- parseNumstat -z: binary, rename (two fields, keyed by the new name), spaces, non-ASCII ------------------------
 
 {
-  const out = ["12\t3\tomp/extensions/ecomono/org-todo.ts", "-\t-\timage.png", "0\t0\t\0old => name.ts\0name.ts", "2\t1\t\0dir/a/f\0dir/b/f", "1\t0\tdir with space/f.md", "5\t1\tcafé.md", ""].join("\0")
+  const out = ["12\t3\tomp/extensions/ecomono/panel/files.ts", "-\t-\timage.png", "0\t0\t\0old => name.ts\0name.ts", "2\t1\t\0dir/a/f\0dir/b/f", "1\t0\tdir with space/f.md", "5\t1\tcafé.md", ""].join("\0")
   const stats = parseNumstat(out)
-  assert.deepEqual(stats.get("omp/extensions/ecomono/org-todo.ts"), { add: 12, del: 3 })
+  assert.deepEqual(stats.get("omp/extensions/ecomono/panel/files.ts"), { add: 12, del: 3 })
   assert.deepEqual(stats.get("image.png"), { add: 0, del: 0 }, "a binary file counts as 0/0")
   assert.deepEqual(stats.get("name.ts"), { add: 0, del: 0 }, "a rename is keyed by its new name")
   assert.deepEqual(stats.get("dir/b/f"), { add: 2, del: 1 }, "a rename across directories is keyed by the new path, not `dir/{a => b}/f`")
@@ -65,7 +65,7 @@ const H = "0000000000000000000000000000000000000000"
   const N = "\0"
   const out = [
     `* 18ace7a${N}HEAD -> master, origin/master, origin/HEAD${N}chore(omp): re-pin citations`,
-    `* 4b77521${N}${N}feat(omp): rank org-todo rows`,
+    `* 4b77521${N}${N}feat(omp): rank panel rows`,
     `| *   6690559${N}HEAD -> main${N}mg`,
     "| |\\",
     `| | * 741a467${N}g${N}g1`,
@@ -80,7 +80,7 @@ const H = "0000000000000000000000000000000000000000"
     graph: "●",
     commit: { sha: "18ace7a", refs: ["HEAD -> master", "origin/master", "origin/HEAD"], subject: "chore(omp): re-pin citations", head: true },
   })
-  assert.deepEqual(lines[1]!.commit, { sha: "4b77521", refs: [], subject: "feat(omp): rank org-todo rows", head: false })
+  assert.deepEqual(lines[1]!.commit, { sha: "4b77521", refs: [], subject: "feat(omp): rank panel rows", head: false })
   assert.equal(lines[1]!.graph, "●")
   // The graph column keeps its width: git's padding after the commit marker is part of the prefix.
   assert.equal(lines[2]!.graph, "│ ●  ")

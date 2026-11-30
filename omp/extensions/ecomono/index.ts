@@ -19,8 +19,8 @@
  * - Maps the agents' haiku/sonnet/opus tiers to omp's @smol/@task/@slow roles.
  * - Blocks the ecomono-memory tools an agent's own `tools:` line does not list.
  * - From the main session, refreshes the skill registry and saves each user prompt into the shared
- *   ecomono-memory DB; in the main TUI session, counts the open TODOs in the status line and serves the side
- *   panel (/panel, alt+e, alt+w: todos, the git working tree and the commit graph; org-todo.ts, panel/).
+ *   ecomono-memory DB; in the main TUI session, serves the side panel (/panel, alt+w: the git working tree
+ *   and the commit graph; panel/).
  *
  * omp loads the DEFAULT export only (the named exports are test seams).
  *
@@ -1197,22 +1197,19 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
       if (ctx.hasUI) notify(ctx, text)
       else pi.logger.warn(text)
     }
-    // The todo scan, the panel and their parser load here, on first use, and not at the top of the file: a static
-    // import that fails (a missing or broken panel file) would fail the whole extension, and every gate with it.
+    // The panel loads here, on first use, and not at the top of the file: a static import that fails (a missing or
+    // broken panel file) would fail the whole extension, and every gate with it.
     // Its own safe(), so a failed load or start costs the panel only, and the skills check after it still runs.
-    // The panel (/panel, alt+e, alt+w) reuses the tabs built for the session's scan: no scan, no panel.
+    // The panel (/panel, alt+w) reuses the tabs built at session_start: no main TUI session, no panel.
     let panel: { open: (ctx: any, tab: string) => Promise<void> } | undefined
     const startPanel = safe(
       async (ctx: any) => {
-        const [todo, core, panelMod, files, log, editor] = await Promise.all([
-          import(join(o.repo, "omp/extensions/ecomono/org-todo.ts")),
-          import(join(o.repo, "opencode/tui-plugins/org-todo/core.ts")),
+        const [panelMod, files, log, editor] = await Promise.all([
           import(join(o.repo, "omp/extensions/ecomono/panel/panel.ts")),
           import(join(o.repo, "omp/extensions/ecomono/panel/files.ts")),
           import(join(o.repo, "omp/extensions/ecomono/panel/log.ts")),
           import(join(o.repo, "omp/extensions/ecomono/panel/editor.ts")),
         ])
-        const handle = todo.startOrgTodo(pi, ctx, core)
         // What the tabs take from omp. exec goes through pi.exec, which resolves on a timeout with `killed` set
         // and an empty code: the tabs read `code`, so a killed git counts as a failure.
         const host = {
@@ -1224,7 +1221,7 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           openEditor: (file: string, line: number) => editor.openEditor(ctx, file, line),
           notify: (text: string) => notify(ctx, text),
         }
-        const tabs = [todo.todoTab(core, handle, host), files.filesTab(host), log.logTab(host)]
+        const tabs = [files.filesTab(host), log.logTab(host)]
         panel = {
           open: async (c, tab) => {
             const at = tabs.findIndex((t: any) => t.name === tab)
@@ -1253,16 +1250,13 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
       },
       (why, ctx) => notify(ctx, `ecomono: panel failed: ${why}`),
     )
-    const panelHelp = "Side panel: todos, git working tree, commit graph"
+    const panelHelp = "Side panel: git working tree, commit graph"
     pi.registerCommand("panel", {
-      description: `${panelHelp} (/panel [todo|files|log])`,
-      handler: async (args: string, ctx: any) => void (await openPanel(ctx, args.trim() || "todo")),
+      description: `${panelHelp} (/panel [files|log])`,
+      handler: async (args: string, ctx: any) => void (await openPanel(ctx, args.trim() || "files")),
     })
-    pi.registerCommand("org-todo", { description: "Open the todo tab of the side panel", handler: async (_args: string, ctx: any) => void (await openPanel(ctx, "todo")) })
-    // omp/tests/test_panel_tabs.ts pins both keys; neither is bound by an omp 18.22.0 app keybinding (alt+g is app.local.open, which
-    // took the key before this extension could; alt+o is app.links.hint) and neither is reserved. The todo key is not alt+t:
-    // the terminal multiplexers bind it to pane navigation, so it never reaches omp.
-    pi.registerShortcut("alt+e", { description: `${panelHelp}: todos`, handler: async (ctx: any) => void (await openPanel(ctx, "todo")) })
+    // omp/tests/test_panel_tabs.ts pins the key; it is not bound by an omp 18.22.0 app keybinding (alt+g is app.local.open, which
+    // took the key before this extension could; alt+o is app.links.hint) and it is not reserved.
     pi.registerShortcut("alt+w", { description: `${panelHelp}: git`, handler: async (ctx: any) => void (await openPanel(ctx, "files")) })
     pi.on(
       "session_start",
@@ -1282,8 +1276,7 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           warnOnce(ctx, text)
         }
         refresh(ctx)
-        // The todo scan and the side panel, the counterpart of OpenCode's org-todo panel: the interactive main
-        // session only.
+        // The banner and the side panel: the interactive main session only.
         if (ctx.mode === "tui" && ctx.hasUI) {
           await startBanner(ctx)
           await startPanel(ctx)
