@@ -241,8 +241,14 @@
               ecomono_mcp=${./opencode/plugins/storage/mcp-server.js}
               ensure_mcp ecomono-memory "$ecomono_bun" "$ecomono_mcp"
 
-              # claude/plugins is a folder marketplace that ships no plugin now. install.sh
-              # registers it from the checkout and exits early on NixOS; here the source is a
+              # claude/plugins is a folder marketplace that lists no plugin now, kept registered
+              # only as a shortcut (uninstalling a stale plugin by id works without it, measured
+              # on Claude Code 2.1.329).
+              # ecomono: an empty marketplace registered for nothing. Once no install still
+              # carries panel@ecomono or org-todo@ecomono, drop this registration and
+              # claude/plugins, cleaning up with `claude plugin marketplace remove ecomono`
+              # (which also uninstalls its plugins).
+              # install.sh registers it from the checkout and exits early on NixOS; here the source is a
               # store copy whose path changes whenever that tree does, so presence by name is
               # not enough: reconcile on the path, or the marketplace keeps pointing at one a
               # garbage collection removes.
