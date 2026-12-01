@@ -165,16 +165,15 @@ elif have claude; then
     warn "skipping ecomono-memory mcp — bun not found (install bun, then: claude mcp add --scope user ecomono-memory -- bun $MEMORY_MCP)"
   fi
 
-  # panel: the git pane mod. claude/plugins is a folder marketplace whose
-  # entry is a relative path, so Claude reads the mod live from the checkout:
-  # edit, then /reload-plugins. Nothing copied, nothing to go stale.
+  # claude/plugins is a folder marketplace; it ships no plugin now. The git pane mod (panel) is gone: an
+  # install left from before is removed. The marketplace stays registered so that uninstall can resolve.
   if ! claude plugin marketplace list 2>/dev/null | grep -q '❯ ecomono$'; then
     claude plugin marketplace add "$REPO/claude/plugins" >/dev/null 2>&1 \
       || warn "could not add the ecomono marketplace (retry: claude plugin marketplace add $REPO/claude/plugins)"
   fi
-  if ! claude plugin list 2>/dev/null | grep -q '❯ panel@ecomono$'; then
-    claude plugin install panel@ecomono --scope user >/dev/null 2>&1 \
-      || warn "could not install panel (retry: claude plugin install panel@ecomono)"
+  if claude plugin list 2>/dev/null | grep -q '❯ panel@ecomono$'; then
+    claude plugin uninstall panel@ecomono --scope user >/dev/null 2>&1 \
+      || warn "could not remove the stale panel (retry: claude plugin uninstall panel@ecomono)"
   fi
   # The mod was named org-todo until its todo tab was dropped: an install left from then is removed.
   if claude plugin list 2>/dev/null | grep -q '❯ org-todo@ecomono$'; then
