@@ -19,8 +19,7 @@
  * - Maps the agents' haiku/sonnet/opus tiers to omp's @smol/@task/@slow roles.
  * - Blocks the ecomono-memory tools an agent's own `tools:` line does not list.
  * - From the main session, refreshes the skill registry and saves each user prompt into the shared
- *   ecomono-memory DB; in the main TUI session, serves the side panel (/panel, alt+w: the git working tree
- *   and the commit graph; panel/).
+ *   ecomono-memory DB; in the main TUI session, draws the startup banner (banner.ts).
  *
  * omp loads the DEFAULT export only (the named exports are test seams).
  *
@@ -1197,67 +1196,18 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
       if (ctx.hasUI) notify(ctx, text)
       else pi.logger.warn(text)
     }
-    // The panel loads here, on first use, and not at the top of the file: a static import that fails (a missing or
-    // broken panel file) would fail the whole extension, and every gate with it.
-    // Its own safe(), so a failed load or start costs the panel only, and the skills check after it still runs.
-    // The panel (/panel, alt+w) reuses the tabs built at session_start: no main TUI session, no panel.
-    let panel: { open: (ctx: any, tab: string) => Promise<void> } | undefined
-    const startPanel = safe(
-      async (ctx: any) => {
-        const [panelMod, files, log, editor] = await Promise.all([
-          import(join(o.repo, "omp/extensions/ecomono/panel/panel.ts")),
-          import(join(o.repo, "omp/extensions/ecomono/panel/files.ts")),
-          import(join(o.repo, "omp/extensions/ecomono/panel/log.ts")),
-          import(join(o.repo, "omp/extensions/ecomono/panel/editor.ts")),
-        ])
-        // What the tabs take from omp. exec goes through pi.exec, which resolves on a timeout with `killed` set
-        // and an empty code: the tabs read `code`, so a killed git counts as a failure.
-        const host = {
-          cwd: ctx.cwd,
-          exec: async (cmd: string, args: string[], opts?: { timeout?: number; cwd?: string }) => {
-            const r = await pi.exec(cmd, args, { cwd: opts?.cwd ?? ctx.cwd, timeout: opts?.timeout ?? 10_000 })
-            return { stdout: String(r?.stdout ?? ""), stderr: String(r?.stderr ?? ""), code: r?.killed ? 124 : Number(r?.code ?? 0), killed: r?.killed }
-          },
-          openEditor: (file: string, line: number) => editor.openEditor(ctx, file, line),
-          notify: (text: string) => notify(ctx, text),
-        }
-        const tabs = [files.filesTab(host), log.logTab(host)]
-        panel = {
-          open: async (c, tab) => {
-            const at = tabs.findIndex((t: any) => t.name === tab)
-            if (at < 0) return notify(c, `ecomono: unknown tab "${tab}"; use ${tabs.map((t: any) => t.name).join(", ")}`)
-            await panelMod.openPanel(c, tabs, at)
-          },
-        }
-      },
-      (why) => pi.logger.warn(`ecomono: side panel not started: ${why}`),
-    )
-    // The startup banner, in place of omp's welcome (startup.quiet): shown with the panel, taken down at the first
-    // prompt. Loaded with the panel's modules, so a broken banner costs the banner only.
+    // The startup banner, in place of omp's welcome (startup.quiet): taken down at the first
+    // prompt. Loaded on first use, not at the top of the file: a static import that failed would fail the whole
+    // extension, and every gate with it, so a broken banner costs the banner only.
     let hideBanner: (() => void) | undefined
     const startBanner = safe(
       async (ctx: any) => {
-        const { showBanner } = await import(join(o.repo, "omp/extensions/ecomono/panel/banner.ts"))
+        const { showBanner } = await import(join(o.repo, "omp/extensions/ecomono/banner.ts"))
         const running = (pi as any).pi?.VERSION
         hideBanner = await showBanner(ctx, typeof running === "string" ? running : OMP_TESTED)
       },
       (why) => pi.logger.warn(`ecomono: banner not shown: ${why}`),
     )
-    const openPanel = safe(
-      async (ctx: any, tab: string) => {
-        if (!panel) return notify(ctx, "ecomono: the panel runs in the main TUI session only")
-        await panel.open(ctx, tab)
-      },
-      (why, ctx) => notify(ctx, `ecomono: panel failed: ${why}`),
-    )
-    const panelHelp = "Side panel: git working tree, commit graph"
-    pi.registerCommand("panel", {
-      description: `${panelHelp} (/panel [files|log])`,
-      handler: async (args: string, ctx: any) => void (await openPanel(ctx, args.trim() || "files")),
-    })
-    // omp/tests/test_panel_tabs.ts pins the key; it is not bound by an omp 18.22.0 app keybinding (alt+g is app.local.open, which
-    // took the key before this extension could; alt+o is app.links.hint) and it is not reserved.
-    pi.registerShortcut("alt+w", { description: `${panelHelp}: git`, handler: async (ctx: any) => void (await openPanel(ctx, "files")) })
     pi.on(
       "session_start",
       safe(async (_event: any, ctx: any) => {
@@ -1276,10 +1226,9 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           warnOnce(ctx, text)
         }
         refresh(ctx)
-        // The banner and the side panel: the interactive main session only.
+        // The banner: the interactive main session only.
         if (ctx.mode === "tui" && ctx.hasUI) {
           await startBanner(ctx)
-          await startPanel(ctx)
         }
         if (skillsWarned) return undefined
         // The remaining prose dependency: the ecomono-sdd-* commands and agents read ~/.claude/skills by path, and

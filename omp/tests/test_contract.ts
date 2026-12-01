@@ -39,11 +39,7 @@ export const REPO_READS = [
   "claude/settings.template.json",
   "opencode/opencode.json",
   "claude/agents",
-  "omp/extensions/ecomono/panel/panel.ts",
-  "omp/extensions/ecomono/panel/files.ts",
-  "omp/extensions/ecomono/panel/log.ts",
-  "omp/extensions/ecomono/panel/editor.ts",
-  "omp/extensions/ecomono/panel/banner.ts",
+  "omp/extensions/ecomono/banner.ts",
   ...IMPORTED_MODULES,
 ]
 

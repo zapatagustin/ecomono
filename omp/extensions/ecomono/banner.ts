@@ -23,7 +23,34 @@
  */
 
 import { readFile } from "node:fs/promises"
-import { fit, fitTail } from "./text.ts"
+
+// Column arithmetic, terminal columns not code units: Bun.stringWidth counts a wide character as two and a
+// zero-width joiner as none; Intl.Segmenter keeps a grapheme cluster whole when cutting.
+const width = (s: string): number => Bun.stringWidth(s)
+
+/** `s` cut to `cols` columns, "…" last when cut; a grapheme cluster is never split. */
+const fit = (s: string, cols: number): string => {
+  if (width(s) <= cols) return s
+  if (cols <= 0) return ""
+  let out = ""
+  for (const { segment } of new Intl.Segmenter().segment(s)) {
+    if (width(out + segment) > cols - 1) break
+    out += segment
+  }
+  return `${out}…`
+}
+
+/** `s` cut to `cols` columns keeping its END, "…" first when cut; a grapheme cluster is never split. */
+const fitTail = (s: string, cols: number): string => {
+  if (width(s) <= cols) return s
+  if (cols <= 0) return ""
+  let out = ""
+  for (const { segment } of [...new Intl.Segmenter().segment(s)].reverse()) {
+    if (width(segment + out) > cols - 1) break
+    out = segment + out
+  }
+  return `…${out}`
+}
 
 /** The omp theme methods drawn with (tui/src/theme/theme-class.ts). */
 type Theme = { fg(color: string, text: string): string; bg(color: string, text: string): string; bold(text: string): string }

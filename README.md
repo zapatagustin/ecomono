@@ -490,9 +490,7 @@ The omp target is one extension (`omp/extensions/ecomono`, loaded from
 posture, routes subagent tiers, guards memory writes of read-only agents, refreshes the
 skill registry, draws a startup banner in place of omp's welcome (the wallpaper's engraving, as an inline image when the
 terminal draws one (kitty, iTerm2, sixel; the PNG nixos-config builds, handed over in `ECOMONO_OMP_BANNER`), else a
-block-glyph cut; gone at the first prompt), serves a side panel (TUI only; `/panel` or `alt+w`: the files tab stages and unstages, the log tab draws the
-commit graph and switches branches; the editor opens in a Zellij pane, or a `foot` window
-outside Zellij), and captures your prompts
+block-glyph cut; gone at the first prompt), and captures your prompts
 into the shared ecomono-memory database, as OpenCode does. The persona is `RULES.md`; the
 style is `PERSONALITY.md`; each skill is also `/skill:<name>`.
 

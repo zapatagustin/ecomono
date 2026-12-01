@@ -999,8 +999,8 @@ either way the call was refused, so only the refusal text changes. This is not a
     PATH (three gate scripts exit 0 silently without it), a one-time warning when
     `~/.claude/skills/ecomono-sdd-shared` is missing, the startup banner (the wallpaper's engraving, as an inline image when the terminal draws one (kitty, iTerm2, sixel; the
     PNG nixos-config builds, handed over in `ECOMONO_OMP_BANNER`), else a block-glyph cut; a widget above the editor, retired by the
-    first prompt), the side panel, prompt capture.
-    `session_shutdown` closes the memory DB. The panel's modules are imported on first use from `REPO`, inside their own
+    first prompt), prompt capture.
+    `session_shutdown` closes the memory DB. The banner's module is imported on first use from `REPO`, inside its own
     `safe()`: a static import that failed would fail the whole extension and every gate with it.
 
 ### Settings mapping
@@ -1195,7 +1195,7 @@ bundled `/review` and `/annotate` custom commands), the theme schema (`tui/src/t
 (`tui/src/app-keybindings.ts`), `OverlayOptions` or the config CLI. Only cited line numbers moved (5 of the 83 recorded
 citations, none with changed content), and they were re-pinned. The re-diff also showed that `alt+g`, the files/git
 panel key, is the omp default of `app.local.open` (`tui/src/app-keybindings.ts:163`, handled in a global input listener
-at `modes/controllers/input-controller.ts:450`), so the extension's shortcut never fired; the panel key is now `alt+w`,
+at `modes/controllers/input-controller.ts:450`), so the extension's shortcut never fired; the panel key (the side panel is since removed) is now `alt+w`,
 bound by no omp app keybinding: `alt+w` is absent from `tui/src/app-keybindings.ts` at v18.16.0 and at v18.20.0 (tags); a local clone at HEAD 2999ca56b1 (v18.20.0-146) showed the same on 2026-11-13, a point-in-time observation of an unreleased tree.
 
 Previous re-diff, omp rev 6c7cd82 to ebb4fcf (github can1357/oh-my-pi, both reporting 18.15.0, so the tested version stayed
