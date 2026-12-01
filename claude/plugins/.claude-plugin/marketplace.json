@@ -1,7 +1,5 @@
 {
   "name": "ecomono",
   "owner": { "name": "ecomono" },
-  "plugins": [
-    { "name": "panel", "source": "./panel", "description": "Git pane: working tree and commit graph" }
-  ]
+  "plugins": []
 }
