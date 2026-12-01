@@ -87,9 +87,6 @@ export interface Calls {
   debug: string[]
   /** Handler failures omp reports through emitError instead of failing the event: event name and message. */
   failures: Array<{ event: string; error: string }>
-  /** Every pi.registerCommand as [name, options], and every pi.registerShortcut as [key id, options]. */
-  commands: Array<[string, any]>
-  shortcuts: Array<[string, any]>
 }
 
 export interface PiOpts {
@@ -114,7 +111,7 @@ export const OMP_TESTED = tested[1]
 
 export function makePi(opts: PiOpts = {}) {
   const handlers = new Map<string, Handler[]>()
-  const calls: Calls = { on: [], exec: [], warn: [], info: [], error: [], debug: [], failures: [], commands: [], shortcuts: [] }
+  const calls: Calls = { on: [], exec: [], warn: [], info: [], error: [], debug: [], failures: [] }
 
   const logger = Object.fromEntries(
     (["warn", "info", "error", "debug"] as Level[]).map((level) => [
@@ -136,8 +133,6 @@ export function makePi(opts: PiOpts = {}) {
       const out = opts.exec ? opts.exec(command, args, options) : { stdout: "", stderr: "", code: 0, killed: false }
       return Promise.resolve(out)
     },
-    registerCommand: (name: string, options: any) => void calls.commands.push([name, options]),
-    registerShortcut: (key: string, options: any) => void calls.shortcuts.push([key, options]),
     logger,
     // omp's injected SDK exports, of which the extension reads VERSION. A test replaces it to stand in for another omp.
     pi: { VERSION: OMP_TESTED },
@@ -225,29 +220,6 @@ export function makePi(opts: PiOpts = {}) {
  * ctx.recorded; none of them ever fires on its own. ctx.recorded.confirmResult is what ui.confirm resolves to:
  * false by default, which is what a headless omp does (spike 4).
  */
-// The names omp's Theme accepts (tui/src/theme/schema.ts in omp 18.22.0: ThemeColor :86-148, ThemeBg :223-230).
-// Theme.fg / Theme.bg throw on any other name (theme-class.ts:369-400), so the fake does too.
-const THEME_COLORS = new Set([
-  "accent", "border", "borderAccent", "borderMuted", "success", "error", "warning", "muted", "dim", "text", "assistantMessageText", "thinkingText", "userMessageText", "customMessageText", "customMessageLabel", "toolTitle", "toolOutput", "mdHeading", "mdLink", "mdExtensionLink", "mdLinkUrl", "mdCode", "mdCodeBlock", "mdCodeBlockBorder", "mdQuote", "mdQuoteBorder", "mdHr", "mdListBullet", "toolDiffAdded", "toolDiffRemoved", "toolDiffContext", "syntaxComment", "syntaxKeyword", "syntaxFunction", "syntaxVariable", "syntaxString", "syntaxNumber", "syntaxType", "syntaxOperator", "syntaxPunctuation", "thinkingOff", "thinkingMinimal", "thinkingLow", "thinkingMedium", "thinkingHigh", "thinkingXhigh", "thinkingMax", "bashMode", "pythonMode", "statusLineSep", "statusLineModel", "statusLinePath", "statusLineGitClean", "statusLineGitDirty", "statusLineContext", "statusLineSpend", "statusLineStaged", "statusLineDirty", "statusLineUntracked", "statusLineOutput", "statusLineCost", "statusLineSubagents",
-])
-const THEME_BGS = new Set(["selectedBg", "userMessageBg", "customMessageBg", "toolPendingBg", "toolSuccessBg", "toolErrorBg", "statusLineBg"])
-/** A theme over omp's name sets; `mark` wraps colored text as `<color>text</color>` so a test can see what was colored.
- *  `escapes` emits real SGR codes as omp does (fg ends with the default foreground, bg with the default background),
- *  so a test can see a bg span cut short by a nested one. */
-export const makeTheme = (mark = false, escapes = false) => ({
-  fg: (color: string, text: string) => {
-    if (!THEME_COLORS.has(color)) throw new Error(`Unknown theme color ${color}`)
-    if (escapes) return `\x1b[38;5;1m${text}\x1b[39m`
-    return mark ? `<${color}>${text}</${color}>` : text
-  },
-  bg: (color: string, text: string) => {
-    if (!THEME_BGS.has(color)) throw new Error(`Unknown theme background color ${color}`)
-    return escapes ? `\x1b[48;5;2m${text}\x1b[49m` : text
-  },
-})
-/** The theme a widget draws with: colors are dropped, so tests compare plain text. */
-export const FAKE_THEME = makeTheme()
-
 export function makeCtx(over: Record<string, any> = {}) {
   const recorded = {
     confirm: [] as any[][],

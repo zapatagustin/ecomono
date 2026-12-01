@@ -26,6 +26,8 @@ import { readFile } from "node:fs/promises"
 
 // Column arithmetic, terminal columns not code units: Bun.stringWidth counts a wide character as two and a
 // zero-width joiner as none; Intl.Segmenter keeps a grapheme cluster whole when cutting.
+// ecomono: a tab counts 0 here while omp expands it; file text with tabs comes out short. Replace tabs before
+// measuring where that shows.
 const width = (s: string): number => Bun.stringWidth(s)
 
 /** `s` cut to `cols` columns, "…" last when cut; a grapheme cluster is never split. */
