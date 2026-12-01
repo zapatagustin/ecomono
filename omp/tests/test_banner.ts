@@ -77,8 +77,8 @@ const w = (s: string) => Bun.stringWidth(s)
   await fire("before_agent_start", { reason: "prompt", prompt: "again" }, tui)
   assert.equal(tui.recorded.setWidget.filter((c: any[]) => c[0] === KEY).length, 2, "removed once")
 
-  // Print mode and a session without a UI draw none.
-  for (const over of [{ mode: "print", hasUI: false }, { mode: "tui", hasUI: false }]) {
+  // Print mode (with or without a UI) and a TUI session without a UI draw none.
+  for (const over of [{ mode: "print", hasUI: false }, { mode: "print", hasUI: true }, { mode: "tui", hasUI: false }]) {
     const other = makePi()
     ecomono({ repo: REPO })(other.pi)
     const ctx = makeCtx(over)
