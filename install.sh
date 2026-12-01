@@ -165,8 +165,12 @@ elif have claude; then
     warn "skipping ecomono-memory mcp — bun not found (install bun, then: claude mcp add --scope user ecomono-memory -- bun $MEMORY_MCP)"
   fi
 
-  # claude/plugins is a folder marketplace; it ships no plugin now. The git pane mod (panel) is gone: an
-  # install left from before is removed. The marketplace stays registered so that uninstall can resolve.
+  # claude/plugins is a folder marketplace; it lists no plugin now. The git pane mod (panel) is gone: an
+  # install left from before is removed (uninstall by id works with or without the marketplace, measured on
+  # Claude Code 2.1.329). The marketplace stays registered only as a shortcut.
+  # ecomono: an empty marketplace registered for nothing. Once no install still carries panel@ecomono or
+  # org-todo@ecomono, drop this registration and claude/plugins, cleaning up with
+  # `claude plugin marketplace remove ecomono` (which also uninstalls its plugins).
   if ! claude plugin marketplace list 2>/dev/null | grep -q '❯ ecomono$'; then
     claude plugin marketplace add "$REPO/claude/plugins" >/dev/null 2>&1 \
       || warn "could not add the ecomono marketplace (retry: claude plugin marketplace add $REPO/claude/plugins)"

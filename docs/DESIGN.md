@@ -1187,7 +1187,7 @@ to 18.22.0. The cited extension API code (the handler budget, the `details` fall
   push (the persona-tail row of the deferred table).
 
 Every other cited range moved without a content change and was re-pinned, `sdk.ts:4454` in `test_contract.ts`
-(now 4663) included. `alt+w` is bound by no omp app keybinding and is not a reserved shortcut at v18.22.0 (the runner's reserved set is `extensibility/extensions/runner.ts:1455`; `alt+o` is `app.links.hint`, so it was skipped).
+(now 4663) included. `alt+w` (the panel key at the time; the panel is since removed) is bound by no omp app keybinding and is not a reserved shortcut at v18.22.0 (the runner's reserved set is `extensibility/extensions/runner.ts:1455`; `alt+o` is `app.links.hint`, so it was skipped).
 
 Previous re-diff, omp rev ebb4fcf to 650f3a1 (github can1357/oh-my-pi, tag v18.16.0, which is the installed version, so the
 tested version moves from 18.15.0 to 18.16.0). No change to the extension API (`extensibility/` differs only in the
@@ -1195,7 +1195,7 @@ bundled `/review` and `/annotate` custom commands), the theme schema (`tui/src/t
 (`tui/src/app-keybindings.ts`), `OverlayOptions` or the config CLI. Only cited line numbers moved (5 of the 83 recorded
 citations, none with changed content), and they were re-pinned. The re-diff also showed that `alt+g`, the files/git
 panel key, is the omp default of `app.local.open` (`tui/src/app-keybindings.ts:163`, handled in a global input listener
-at `modes/controllers/input-controller.ts:450`), so the extension's shortcut never fired; the panel key (the side panel is since removed) is now `alt+w`,
+at `modes/controllers/input-controller.ts:450`), so the extension's shortcut never fired; the panel key (the side panel is since removed) became `alt+w` at that point,
 bound by no omp app keybinding: `alt+w` is absent from `tui/src/app-keybindings.ts` at v18.16.0 and at v18.20.0 (tags); a local clone at HEAD 2999ca56b1 (v18.20.0-146) showed the same on 2026-11-13, a point-in-time observation of an unreleased tree.
 
 Previous re-diff, omp rev 6c7cd82 to ebb4fcf (github can1357/oh-my-pi, both reporting 18.15.0, so the tested version stayed
@@ -2334,3 +2334,11 @@ own message does not say it: **deliver the script first, register it second.** `
 seeded once and Nix declines to manage it, while `~/.claude/hooks` is Nix-managed and nothing else
 may write it. The two halves of installing a hook therefore arrive by different routes, and doing
 them in the wrong order produces a green check over a gate that cannot run.
+
+### The side panel was removed (2026-12-01)
+
+The side panel is gone from both harnesses, the Claude Code git panel plugin and the omp side panel, at the user's
+request: lazygit inside the neovim multiplexer replaces it. The `alt+w` and `alt+g` panel keys in the omp entries
+above describe the state at the time they were written. `claude/plugins` stays as a marketplace that lists no
+plugin, kept registered only as a shortcut (the install scripts still uninstall a stale `panel@ecomono` or
+`org-todo@ecomono`); it can be dropped once no install carries either.
