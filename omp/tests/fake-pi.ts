@@ -244,31 +244,9 @@ export const makeTheme = (mark = false, escapes = false) => ({
     if (!THEME_BGS.has(color)) throw new Error(`Unknown theme background color ${color}`)
     return escapes ? `\x1b[48;5;2m${text}\x1b[49m` : text
   },
-  // The sharp box glyphs of omp's unicode preset (tui/src/theme/symbols.ts); the panel draws its frame with them.
-  boxSharp: { topLeft: "┌", topRight: "┐", bottomLeft: "└", bottomRight: "┘", horizontal: "─", vertical: "│", teeRight: "├", teeLeft: "┤" },
 })
-/** The theme a widget or ctx.ui.custom component draws with: colors are dropped, so tests compare plain text. */
+/** The theme a widget draws with: colors are dropped, so tests compare plain text. */
 export const FAKE_THEME = makeTheme()
-
-/** The data each `tui.select.*` action matches here (omp: tui/src/keybindings.ts, KeybindingsManager.matches). */
-export const FAKE_KEYS: Record<string, string> = {
-  "tab": "\t",
-  "shift+tab": "\x1b[Z",
-  "tui.select.up": "\x1b[A",
-  "tui.select.down": "\x1b[B",
-  "tui.select.pageUp": "\x1b[5~",
-  "tui.select.pageDown": "\x1b[6~",
-  "tui.select.confirm": "\r",
-  "tui.select.cancel": "\x1b",
-}
-
-/** One ctx.ui.custom call: the component the factory built, the options, and whether done() closed it. */
-export interface CustomEntry {
-  component?: any
-  options: any
-  closed: boolean
-  renders: number
-}
 
 export function makeCtx(over: Record<string, any> = {}) {
   const recorded = {
@@ -277,8 +255,6 @@ export function makeCtx(over: Record<string, any> = {}) {
     setWidget: [] as any[][],
     setStatus: [] as any[][],
     setInterval: [] as any[][],
-    custom: [] as CustomEntry[],
-    openTerminal: [] as any[],
     confirmResult: false as boolean,
   }
   const ctx: any = {
@@ -292,21 +268,6 @@ export function makeCtx(over: Record<string, any> = {}) {
       notify: (...args: any[]) => void recorded.notify.push(args),
       setWidget: (...args: any[]) => void recorded.setWidget.push(args),
       setStatus: (...args: any[]) => void recorded.setStatus.push(args),
-      // Builds the component at once and resolves with done()'s value, as omp's overlay does when it closes.
-      custom: (factory: any, options: any) =>
-        new Promise((resolve) => {
-          const entry: CustomEntry = { options, closed: false, renders: 0 }
-          recorded.custom.push(entry)
-          // The terminal size omp's TUI exposes (tui.terminal.rows/columns); a test sets ctx.terminal first.
-          const tui = { requestRender: () => void entry.renders++, terminal: ctx.terminal ?? { rows: 24, columns: 80 } }
-          const keybindings = { matches: (data: string, id: string) => FAKE_KEYS[id] === data }
-          const done = (result: unknown) => {
-            entry.closed = true
-            resolve(result)
-          }
-          void Promise.resolve(factory(tui, ctx.theme ?? FAKE_THEME, keybindings, done)).then((c) => (entry.component = c))
-        }),
-      openTerminal: (request: any) => (recorded.openTerminal.push(request), Promise.resolve({ multiplexer: request.multiplexer, placement: request.placement })),
     },
     sessionManager: { getSessionId: () => "sess-1" },
     setInterval: (...args: any[]) => (recorded.setInterval.push(args), recorded.setInterval.length),
