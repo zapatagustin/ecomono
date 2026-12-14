@@ -50,6 +50,9 @@ Edit scope is a safety boundary, not bookkeeping:
 - A needed edit falls outside them → STOP and report the path. Do not widen your own
   scope.
 - Cannot prove a file is inside the workspace → STOP and ask.
+- Before the first edit, on the repository's default branch → create and switch to a task
+  branch, or the branch the orchestrator passed for a chained delivery. Never edit or
+  commit on the default branch.
 
 ## Sequence
 
