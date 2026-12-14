@@ -55,6 +55,8 @@ A task failing this test is not a task, it is a note to yourself.
    change (lines, files) is a ceiling, not a target. Never add an extra gate (a
    separate review or sign-off task) the user did not ask for. Each task's own
    verification stays.
+8. **End with a final verification task**: the project's full check command, plus
+   anything the design named as acceptance. It runs before any review or hand-off.
 
 ## Output
 
