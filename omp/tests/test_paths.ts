@@ -292,6 +292,21 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     ["read", { path: "~/.omp/agent/agent.db:auth_credentials:a/b" }],
     ["read", { path: "~/.omp/agent/agent.db:auth_credentials?q=1/2" }],
     ["grep", { path: "/srv/omp/agent.db:t:x/y/z" }],
+    // omp 19 also reads a SQLite file with no database extension, recognised by its header, at every `:` or `?` that
+    // follows the path (omp: tools/sqlite-reader.ts parseSqliteSelectorBoundaryCandidates), and its selector may hold
+    // a `/` too. The file before the first `:` is the one that meets the globs; a `..` in the selector must not
+    // collapse into it either (the extension forms too: SQLITE_PATH_PATTERN ends the path at the `.db`).
+    ["read", { path: "creds.key:t:a/b" }],
+    ["read", { path: "~/x/id.pem:tbl:k/v" }],
+    ["read", { path: "config/.env:t:a/b" }],
+    ["read", { path: "creds.key:t:a/../b" }],
+    ["read", { path: "~/.omp/agent/agent.db:t:a/../b" }],
+    ["read", { path: "creds.key?q=a/b" }],
+    ["read", { path: "creds.key?q=SELECT 1/../2" }],
+    // omp 19 hoists a chunk's `raw` out of a list (hoistChunkRaw: `a:1-3:raw,9:raw` reads as `a:1-3,9:raw`); the first
+    // `:` cut ends at the file for each spelling.
+    ["read", { path: ".env:1-3:raw,9:raw" }],
+    ["read", { path: ".env:raw:1-3,raw:9" }],
     // A template name inside a denied directory: the directory's glob still holds.
     ["read", { path: "secrets/.env.example" }],
     ["read", { path: ".env.example.local" }], // not a template name: `*.env.*` is the last match
@@ -444,6 +459,14 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     { input: "*** Edit File secrets/a.txt all\n*** Find\nx\n*** Replace\ny\n" },
     { input: '*** edit file: "secrets/a b.txt"\n*** Insert After\nx\n' },
     { path: "README.md", input: "*** Edit File: ~/.ssh/config\n*** Find\nx\n" },
+    // omp 19's sloppy mode, the default edit mode: `@@:open <path>` (the path JSON-quoted when it needs it; the `***`
+    // forms above are display-only history there). omp's event normalizer reads no path from it.
+    { input: "@@:open .env\n@@:find\nA=1\n@@:rep\nA=2\n" },
+    { input: "@@:open ~/.ssh/config\n@@:find\nx\n@@:repn\ny\n" },
+    { input: '@@:open "secrets/a b.txt"\n@@:find\nx\n@@:rep\ny\n' },
+    { input: '@@:open "\\u002eenv"\n@@:find\nx\n@@:rep\ny\n' }, // a JSON escape: the file is `.env`
+    { input: "@@:open src/a.ts\n@@:find\nx\n@@:rep\ny\n@@:open secrets/b.txt\n@@:find\nx\n@@:rep\ny\n" }, // second file
+    { path: "README.md", input: "@@:open ~/.ssh/config\n@@:find\nx\n" },
   ]
   for (const input of denied) {
     const r = await fire("tool_call", call("edit", input), ctx)
@@ -458,6 +481,9 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     { path: "src/a.ts", input: 7, edits: "nope" },
     { input: "*** Edit File: src/a.ts\n*** Find\n.env\n*** Replace\nsecrets/x\n" }, // the sloppy body is content
     { input: "*** Edit File: src/a.ts all\n*** Find\nx\n*** Replace\ny\n" },
+    { input: "@@:open src/a.ts\n@@:find\n.env\n@@:rep\nsecrets/x\n" }, // the sloppy body is content
+    { input: "@@:open\n" }, // no target
+    { input: "\\@@:open .env\n" }, // a backslash makes the row literal text
   ]
   for (const input of allowed) assert.equal(await fire("tool_call", call("edit", input), ctx), undefined, JSON.stringify(input))
   // A long header-like line with no `:` is linear work: the engine's own spelling of the header regex, run by
@@ -489,6 +515,10 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
   const denied: unknown[] = [
     { tasks: [{ agent: "task", task: "Summarize @.env" }] },
     { tasks: [{ agent: "task", task: "look at @~/.ssh/id_ed25519 please" }] },
+    // omp 19 decodes a `tasks` string holding a JSON array into the array after the tool_call event (omp:
+    // task/repair-args.ts parseStringTasks, which trims and wants `[` ... `]`).
+    { tasks: JSON.stringify([{ agent: "task", task: "Summarize @.env" }]) },
+    { tasks: ` \n${JSON.stringify([{ task: "fine" }, { task: "and @secrets/x" }])}\t ` },
     { tasks: [{ agent: "task", task: 'read @"secrets/a b.txt"' }] },
     { tasks: [{ task: "check (@.env)." }] }, // no agent: omp still reads the mention
     { tasks: [{ agent: "a", task: "fine" }, { agent: "b", task: "and @secrets/x" }] },
@@ -779,11 +809,11 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     ["ast_edit", { ...edited(), parseErrors: ["$A($B): secrets/a: b.ts: read failed"] }, "secrets/a: b.ts"], // pattern first, ": " in the path
   ]
   // The notice names the glob, never the file: it is the template below with a deny key of the file in the slot.
-  // An ast_edit notice also asks for xd://reject, since its preview stays staged in omp (steering only: the apply is
+  // An ast_edit notice also asks for `reject`, since its preview stays staged in omp (steering only: the apply is
   // the documented write ceiling).
   const notice = (tool: string, glob: string) =>
     `ecomono: ${tool} listed a file that ${glob} in opencode/opencode.json denies; result withheld. Narrow \`path\` or the pattern so the result lists no file that glob matches.` +
-    (tool === "ast_edit" ? " Its edits stay staged: write a reason to xd://reject to discard them." : "")
+    (tool === "ast_edit" ? " Its edits stay staged: call `reject` with a reason to discard them." : "")
   for (const [tool, details, listed] of denied) {
     const label = `${tool} ${JSON.stringify(details)}`
     const r = await fire("tool_result", result(tool, details), ctx)
@@ -931,6 +961,71 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     settled("reject", { action: "discard", reason: "reason" }),
     { ...write("x"), input: { path: "src/b.ts", content: "x" }, content: [{ type: "text", text: "ok" }], details: { files: [".env"] }, isError: false },
     { ...write("resolve"), content: [{ type: "text", text: "ok" }], details: undefined, isError: false },
+  ]
+  for (const event of untouched) assert.equal(await fire("tool_result", event, ctx), undefined, JSON.stringify(event))
+  assert.deepEqual(calls.warn, [])
+}
+
+// ---- the result of resolve and reject (omp 19: tools, xd:// is gone) ------------------------------------------------
+
+{
+  // Since omp 19.1 `resolve` and `reject` are tools of their own (omp: tools/resolve.ts specialToolCommands). Their
+  // result carries the staged source tool's own result in details.sourceResultDetails (for ast_edit its `files`,
+  // `fileReplacements` and `parseErrors`), and `resolve` carries the applied diff lines in its text. ast_edit
+  // registers no reject handler, so its `reject` result has no sourceResultDetails; a custom tool's may.
+  const { fire, calls, ctx } = setup()
+  const body = [{ type: "text", text: "[.env#AB12]\nLINE CONTENT" }]
+  const settledTool = (toolName: string, sourceResultDetails?: unknown) => ({
+    toolName,
+    toolCallId: "call-1",
+    input: { reason: "reason" },
+    content: body,
+    details: {
+      action: toolName === "resolve" ? "apply" : "discard",
+      reason: "reason",
+      sourceToolName: "ast_edit",
+      label: "AST Edit: 1 replacement in 1 file",
+      ...(sourceResultDetails === undefined ? {} : { sourceResultDetails }),
+    },
+    isError: false,
+  })
+  const applied = (...paths: string[]) => ({ files: paths, fileReplacements: paths.map((path) => ({ path, count: 1 })), totalReplacements: 1, applied: true, displayContent: "-old\n+LINE CONTENT" })
+
+  // Characterization, ordered first: a search result that lists a denied file is still withheld with its own notice.
+  const search = await fire("tool_result", { toolName: "ast_edit", toolCallId: "c", input: {}, content: body, details: { files: [".env"], fileReplacements: [{ path: ".env", count: 1 }], applied: false }, isError: false }, ctx)
+  assert.equal(search?.isError, true)
+  assert.match(search.content[0].text, /^ecomono: ast_edit listed a file that .* in opencode\/opencode\.json denies; result withheld\./)
+
+  const notice = (tool: string, glob: string) =>
+    `ecomono: ${tool} listed a file that ${glob} in opencode/opencode.json denies; result withheld. Its staged edits may already be written to that file.`
+  for (const tool of ["resolve", "reject"]) {
+    for (const details of [
+      applied("src/a.ts", "secrets/a.ts"),
+      { files: [], fileReplacements: [{ path: "config/.env", count: 1 }] },
+      { files: [".env"] },
+      { files: [], parseErrors: ["config/.env: parse error (syntax tree contains error nodes)"] },
+    ]) {
+      const r = await fire("tool_result", settledTool(tool, details), ctx)
+      const label = `${tool} ${JSON.stringify(details)}`
+      assert.equal(r?.isError, true, label)
+      assert.equal(r.content.length, 1, label)
+      assert.ok(denyKeys.some((k) => r.content[0].text === notice(tool, k)), `${label}: ${r.content[0].text}`)
+      assert.deepEqual(r.details, {}, label)
+      for (const leak of ["secrets/a.ts", '".env"', "[.env#", "LINE CONTENT", "config/.env"]) assert.ok(!JSON.stringify(r).includes(leak), `${label}: ${leak} in ${JSON.stringify(r)}`)
+    }
+    // An error result that still carries details is cut like any other.
+    assert.equal((await fire("tool_result", { ...settledTool(tool, applied(".env")), isError: true }, ctx))?.isError, true, tool)
+  }
+
+  // Not touched: an ordinary apply, a discard with nothing listed, a result with no details, a malformed one.
+  const untouched = [
+    settledTool("resolve", applied("src/a.ts")),
+    settledTool("reject", applied("src/a.ts")),
+    settledTool("reject"),
+    { ...settledTool("resolve"), details: undefined },
+    { ...settledTool("resolve"), details: { sourceResultDetails: "secrets/x" } },
+    { ...settledTool("resolve"), details: { sourceResultDetails: { files: "secrets/x", fileReplacements: [null, { path: 3 }] } } },
+    { ...settledTool("resolve", { files: [".env"] }), toolName: "lsp" },
   ]
   for (const event of untouched) assert.equal(await fire("tool_result", event, ctx), undefined, JSON.stringify(event))
   assert.deepEqual(calls.warn, [])

@@ -57,6 +57,7 @@ const bash = (command: unknown, extra: Record<string, any> = {}) => ({
   input: { command, ...extra },
 })
 const github = (op: string) => ({ toolName: "github", toolCallId: "call-1", input: { op } })
+const gitlab = (op: string) => ({ toolName: "gitlab", toolCallId: "call-1", input: { op } })
 
 /**
  * A stub body that proves its gates run at the same time, without reading a clock: each touches its own marker
@@ -392,6 +393,46 @@ while [ "$(ls "${d}" | wc -l)" -lt ${n} ] && [ $i -lt 100 ]; do sleep 0.05; i=$(
   assert.deepEqual(await deny.fire("tool_call", github("pr_create"), deny.ctx), { block: true, reason: "R-receipt" })
 }
 
+// ---- gitlab (omp 19: mr_create publishes a merge request, mr_push pushes commits to its branch) -------------------
+
+{
+  // The same two gates and synthetic commands as the github tool, in the session directory, no secret gate.
+  for (const [op, command] of [["mr_create", "gh pr create"], ["mr_push", "git push"]] as const) {
+    const d = dir("rec")
+    const { fire, ctx } = setup({ hooksDir: hooks(recording(d)) })
+    assert.equal(await fire("tool_call", gitlab(op), ctx), undefined, op)
+    const want = { tool_input: { command } }
+    assert.deepEqual(recorded(d, "check-diff-size")?.input, want, op)
+    assert.deepEqual(recorded(d, "review-receipt-gate")?.input, want, op)
+    assert.equal(recorded(d, "check-diff-size")?.pwd, realpathSync(ctx.cwd))
+    assert.equal(recorded(d, "secret-access-gate"), undefined, `${op}: no secret gate`)
+  }
+
+  // Ungated by design (owner decision pending): the other gitlab ops, and the github ops that edit what exists.
+  for (const ev of [
+    gitlab("repo_view"),
+    gitlab("mr_update"),
+    gitlab("mr_note"),
+    gitlab("mr_discussion_resolve"),
+    gitlab("job_retry"),
+    gitlab("mr_checkout"),
+    github("pr_update"),
+    { toolName: "gitlab", input: null },
+    { toolName: "gitlab", input: {} },
+  ]) {
+    const d = dir("rec")
+    const { fire, ctx } = setup({ hooksDir: hooks(recording(d)) })
+    assert.equal(await fire("tool_call", ev, ctx), undefined, JSON.stringify(ev))
+    for (const g of GATES) assert.equal(recorded(d, g), undefined, `${JSON.stringify(ev)} ran ${g}`)
+  }
+
+  // A receipt deny blocks the merge request as it blocks the pull request.
+  const deny = setup({ hooksDir: hooks({ "review-receipt-gate": say("deny", "R-receipt") }) })
+  for (const op of ["mr_create", "mr_push"]) {
+    assert.deepEqual(await deny.fire("tool_call", gitlab(op), deny.ctx), { block: true, reason: "R-receipt" }, op)
+  }
+}
+
 // ---- malformed events ---------------------------------------------------------------------------------------
 
 {
@@ -499,6 +540,14 @@ while [ "$(ls "${d}" | wc -l)" -lt ${n} ] && [ $i -lt 100 ]; do sleep 0.05; i=$(
   // omp trims the agent name before the lookup, so a padded judge name is still a judge.
   const padded = await fire("tool_call", task({ context: "x", tasks: [{ ...item, agent: " ecomono-judge-a " }] }), ctx)
   assert.equal(padded?.block, true, "a padded judge name is gated")
+
+  // omp 19 turns a `tasks` string that holds a JSON array into the array after the tool_call event (omp:
+  // task/repair-args.ts parseStringTasks), so its items reach a child unjudged unless the gate reads them too.
+  const inString = JSON.stringify([item])
+  assert.equal((await fire("tool_call", task({ context: "x", tasks: inString }), ctx))?.block, true, "a JSON-string tasks is gated")
+  assert.equal((await fire("tool_call", task({ context: "x", tasks: `\n ${inString} \t` }), ctx))?.block, true, "padded, as omp trims it")
+  assert.equal(await fire("tool_call", task({ context: `x\n${HEADING}\n- a/SKILL.md`, tasks: inString }), ctx), undefined)
+  assert.equal(await fire("tool_call", task({ context: "x", tasks: JSON.stringify([{ ...item, agent: "explore" }]) }), ctx), undefined)
 
   // A non-batch call is one item, with its own context field.
   const single = await fire("tool_call", task({ agent: "ecomono-judge-b", task: "review", solutionSpace: "n/a" }), ctx)

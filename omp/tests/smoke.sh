@@ -95,7 +95,7 @@ echo "omp: $version"
 # every other check stays green. ECOMONO_OMP_UNTESTED=1 runs it anyway, for the upgrade protocol in README.md: the
 # scenarios below are what vets a new version, after which OMP_TESTED in the extension is bumped. Read from the tree
 # under test, the one whose extension runs below. The match is exact: omp prints `omp/X.Y.Z` and parses its own
-# output the same way (omp: cli/update-cli.ts:1004-1015 parseReportedVersion), so 18.14.0 never passes as 18.14.01.
+# output the same way (omp: cli/update-cli.ts:974-983 parseReportedVersion), so 18.14.0 never passes as 18.14.01.
 tested="$(sed -n 's/^const OMP_TESTED = "\([^"]*\)".*/\1/p' "$SRC/omp/extensions/ecomono/index.ts")"
 [ -n "$tested" ] || { echo "error: no OMP_TESTED line in $SRC/omp/extensions/ecomono/index.ts" >&2; exit 1; }
 case "$version" in
@@ -175,13 +175,19 @@ scenario discovery "/ecomono-sdd-new smoke-change" '[{"text":"done"}]'
 sysprompt='[.[] | select(.ev == "prompt")][0].systemPrompt'
 for marker in \
   "## Contextual Skill Loading (MANDATORY)" \
-  "## Comportamiento mentor" \
   "## MCP Server Instructions" \
   "## ecomono-memory — Persistent Memory Protocol"; do
-  # RULES.md carries the first; "## Comportamiento mentor" appears only in claude/output-styles/ecomono.md
-  # (checked with grep over the repo), so it proves PERSONALITY.md reached the prompt.
   expect "system prompt has '$marker'" "$sysprompt | contains(\"$marker\")"
 done
+# From omp 19 a print run (`omp -p`, which every scenario here is) and every subagent get personality "none", so the
+# PERSONALITY.md block ("## Comportamiento mentor", which appears only in claude/output-styles/ecomono.md) is no
+# longer in the prompt this smoke can read (omp: sdk.ts:5062). Only the link omp reads it through is checked; an
+# interactive session is where the persona itself shows.
+if [ -s "$OMP/PERSONALITY.md" ] && grep -q "## Comportamiento mentor" "$OMP/PERSONALITY.md"; then
+  echo "ok: discovery: PERSONALITY.md is linked and carries '## Comportamiento mentor'"
+else
+  bad "discovery: PERSONALITY.md is not linked or has no '## Comportamiento mentor'"
+fi
 expect "command skill:ecomono-commit is registered" \
   '[.[] | select(.ev == "prompt")][0].commands | index("skill:ecomono-commit") != null'
 # pi.getCommands() lists extension, TypeScript and skill commands, never markdown files from commands/
@@ -233,7 +239,8 @@ expect "a spawn event for ecomono-explore has patterns [\"sonnet\"]" \
 
 # (e) internal-URL cwd: omp runs such a bash call in its embedded shell, which reaches the host, so the bash gates
 # still judge it. Headless, the secret gate's ask blocks. The throwaway HOME has no such key; the path is only
-# command text.
+# command text. omp 19.3.0 removed the `cwd` parameter, so the argument is ignored there and the scenario now proves
+# the secret gate on the command text alone.
 scenario urlcwd "smoke: url cwd" '[{"tool":"bash","args":{"command":"cat ~/.ssh/id_ed25519","cwd":"local://"}},{"text":"done"}]'
 expect "the bash result reaching the model has 'credential material'" \
   '[.[] | select(.ev == "request" and .last.role == "toolResult")] | any(.last | tostring | contains("credential material"))'

@@ -120,7 +120,7 @@ as omp settings, one `modelRoles` list per role plus three settings, to merge in
 already has `modelRoles`, `retry` or `contextPromotion` (`/model` writes `modelRoles`), add
 the entries under the existing key, since a second copy of a top-level key is a parse error
 or a silent override. What the binding does, read from
-the omp 18.22.0 source and not exercised against live providers:
+the omp 19.6.1 source and not exercised against live providers:
 
 - When a session or subagent starts, omp takes the first selector of the role's list whose
   provider is authenticated and skips the rest. A provider you never logged into breaks
@@ -221,7 +221,8 @@ data above instead of restating it:
   `:raw` selectors and `archive.ext:member/path` members (matched as `archive.ext/member/path`),
   each by its own name and by its symlink target. `edit` is also checked on the targets
   in its text input (hashline `[PATH#TAG]` and `MV` lines, apply_patch `*** Add/Update/Delete
-  File:` and `*** Move to:` headers, the sloppy mode's `*** Edit File:`, patch-mode `rename`),
+  File:` and `*** Move to:` headers, the sloppy mode's `@@:open <path>` (the default edit mode from omp 19)
+  and its older `*** Edit File:`, patch-mode `rename`),
   and `task` on the `@path` mentions in each item's `task` text, which omp reads into the
   subagent's first prompt, and on a `sourceSession` given as a path (the session file the
   bundled `seance` agent forked; omp 18.20.3 removed both, so that check is inert on the
@@ -230,7 +231,7 @@ data above instead of restating it:
   (suffix matching, delimited lists, the `resolvedPath` it reports), or a directory `read`
   whose listing (two levels, hidden files included) names one, has its result withheld and
   returned as an error, and so does a `grep`, `ast_grep`, `glob`, `find` or `ast_edit` result
-  that lists one, such as a `grep` with no `path`, and the `xd://resolve` or `xd://reject`
+  that lists one, such as a `grep` with no `path`, and the `resolve` or `reject`
   result that settles an `ast_edit` preview listing one. The notice names the glob, never the
   file, and omp's `details` (which the session file keeps and the TUI renders) are cut to their
   counts and flags. As in OpenCode the last matching key wins. The deny is a read guard: no
@@ -253,10 +254,12 @@ data above instead of restating it:
   since nobody can answer): an ask from `secret-access-gate.sh` or
   `review-receipt-gate.sh`. `check-diff-size.sh` runs too; its ask is confirmed in the
   TUI and dropped headless, because it is a nudge. The `github` tool's `pr_create` and
-  `pr_push` are judged as `gh pr create` and `git push`, and `task` spawns of the judges
-  go through `judge-standards-gate.sh`. A bash call whose `cwd` is an internal URL
-  (`skill://`, `local://`) is judged on the session directory: omp still runs it on the
-  host. A subagent of an ecomono agent whose
+  `pr_push` and the `gitlab` tool's `mr_create` and `mr_push` (omp 19) are judged as
+  `gh pr create` and `git push`; the other ops of both tools (`pr_update`, `mr_update`,
+  `mr_note`, `mr_discussion_resolve`, `job_retry`) are not gated. And `task` spawns of the judges
+  go through `judge-standards-gate.sh`. Bash is judged on the session directory: omp 19 removed
+  the `cwd` parameter, so a leading `cd <dir> && ...` (which omp moves into the working
+  directory) is not followed. A subagent of an ecomono agent whose
   `claude/agents/<name>.md` has a `tools:` line can call only the ecomono-memory tools that
   line lists; bundled omp agents, `/tan` clones, the advisor and agents without a `tools:`
   line are unrestricted.
@@ -278,8 +281,8 @@ Accepted ceilings. Where omp has a native switch it is named:
 - `debug` (on by default) launches any program with any args and cwd through a DAP
   adapter, with no bash event. Set `debug.enabled: false`.
 - Writes to denied files: the path deny guards reads, so a write it cannot see goes
-  through. That covers `ast_edit` + `xd://resolve` (a pathless or parent-rooted `ast_edit`
-  stages edits to a denied file; its preview is withheld, but `xd://resolve` still applies
+  through. That covers `ast_edit` + `resolve` (a pathless or parent-rooted `ast_edit`
+  stages edits to a denied file; its preview is withheld, but `resolve` still applies
   them, and only that result is withheld), `eval`, `debug`, and bash outside the secret gate's
   patterns. Set `astEdit.enabled: false`, `eval.py: false` and `eval.js: false`,
   `debug.enabled: false`, or list the folders in `tools.restrictedFolders` (an approval
@@ -358,7 +361,7 @@ bytes being delivered have a review receipt — written by `/ecomono-judgment` w
 Claude Code registers it as a `PreToolUse` hook, on opencode
 `opencode/plugins/review-receipt-gate.ts` intercepts the `shell` tool and shells out to the
 same script, and on omp the extension runs it on `bash` and on the `github` tool's
-`pr_create` / `pr_push`: an ask is confirmed in the TUI and blocked headless, a deny shows
+`pr_create` / `pr_push` and the `gitlab` tool's `mr_create` / `mr_push`: an ask is confirmed in the TUI and blocked headless, a deny shows
 the receipt reason. It is **off in every repository** until you arm that repository:
 
 ```bash
@@ -503,10 +506,10 @@ shipped:
   and `rightSegments` lists, restating the options you want kept; the `custom` defaults are
   left `vim, model, mode, path, git, pr` and right `session_name, token_total, cost,
   context_pct`.
+- From omp 19 a print run (`omp -p`) and every subagent get no personality block, so the persona in
+  `PERSONALITY.md` reaches an interactive main session only.
 - `personality: none` omits omp's personality block and skips `PERSONALITY.md`; `RULES.md`
   still loads, so it approximates Claude's neutral output style rather than matching it.
-- `tools.xdevDocs: inline`, or `tools.xdev: false`: omp mounts MCP tools under `xd://`,
-  which costs a docs read before the first `mem_*` call.
 - `model.toolCallLoopGuard.threshold`: omp's native loop guard (on, threshold 5) stands in
   for OpenCode's loop-breaker, which is not ported; lower it to steer sooner.
 - `tools.restrictedFolders`: folder-level protection for what the path gate cannot see. It is
@@ -519,14 +522,14 @@ Notes:
   an agent's `tools:`.
 - omp's shell minimizer (`shellMinimizer.enabled`, on by default) stays on and coexists
   with compression. Output it already shortened often passes through unchanged, so
-  `stats.jsonl` under-counts minimized commands; its `[raw output: artifact://N]` notice is
-  kept.
+  `stats.jsonl` under-counts minimized commands; its two footer lines (`[output summarized
+  by the <filter> filter ...]`, `[raw output: local://N.log:raw]`) are kept.
 - Prompt capture stores every prompt omp reports as a user prompt, including ones omp sends
   on its own behalf (the continue key, plan execution, compaction, task prompts), and a
   prompt template as its expanded body. The session id a model passes to the memory tools
   is not joined to the omp session id, as in OpenCode.
 
-Upgrade protocol. The tested version is **omp 18.22.0**, set once as `OMP_TESTED` in
+Upgrade protocol. The tested version is **omp 19.6.1**, set once as `OMP_TESTED` in
 `omp/extensions/ecomono/index.ts`; the smoke reads it and exits non-zero on any other omp
 unless `ECOMONO_OMP_UNTESTED=1` is set. The net for an upgrade made outside this protocol:
 on any other omp, the first prompt logs a warning, once per process and shown where there

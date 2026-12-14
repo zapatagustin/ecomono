@@ -15,15 +15,33 @@ const statsFile = join(process.env.XDG_CACHE_HOME!, "ecomono-compress", "stats.j
 const statsLines = () => (existsSync(statsFile) ? readFileSync(statsFile, "utf8").split("\n").filter(Boolean) : [])
 
 const bigBody = Array.from({ length: 2000 }, (_, i) => `line ${i + 1}`).join("\n")
+// What omp 19.6.1 appends after a bash body (omp: tools/bash.ts, tools/details/bash.ts, tools/output-meta-format.ts,
+// exec/bash-executor.ts): the spill, the minimizer footer, the fork-shell and cwd notices, the clamp and the exit code.
 const NOTICE = [
   "",
-  "Wall time: 2.1 seconds",
-  "[raw output: artifact://3]",
-  // The two fork-shell notices (omp: tools/bash.ts FORK_STATE_LOST_NOTICE, FORK_JOBS_NOTICE).
-  "Ran in a copy of the busy session shell; changes here won't persist.",
-  "Background jobs started here run in a copy of the busy session shell; later calls' jobs, wait and %N won't see them.",
+  "[took 2.10s]",
+  "[output summarized by the git filter; pipe through `| cat` for verbatim output]",
+  "[raw output: local://3.log:raw]",
+  "[timeout clamped: 900s \u2192 600s]",
+  "[shell busy; state not kept]",
+  "[jobs invisible to later calls]",
+  "[ended by exit/errexit]",
+  "[next call: cwd \u2192 /work, set -e off]",
+  "[output incomplete: the shell stopped delivering output before the command finished, later output was lost; exit code 1 is still the command's own]",
+  "[Full output was not saved completely (artifact write failed)]",
+  "[timed out after 5s]",
+  "[missing exit status]",
+  "[aborted]",
   "",
-  "Command exited with code 1",
+  "[exit code 1]",
+].join("\n")
+// The notices that read the same on omp 18 and 19 (spill reference, truncation, limits).
+const KEPT = [
+  "",
+  "[Showing lines 1-1990 of 2000. Use :1991- to continue. Read local://3.log for full output]",
+  "[Some lines truncated to 768 chars. Use local://3.log:raw:5-5 to read line 5 whole]",
+  "[50 matches limit reached. Use limit=100 for more]",
+  "[100 results limit reached (limit=500 clamped to the max of 100)]",
 ].join("\n")
 
 const setup = (repo = REPO) => {
@@ -56,6 +74,13 @@ const bash = (text: string, over: Record<string, any> = {}) => ({
 }
 
 {
+  // (0) Characterization, ordered first: the notices that did not change between omp 18 and 19 stay verbatim.
+  const { fire, ctx } = setup()
+  const r = await fire("tool_result", bash(bigBody + "\n" + KEPT), ctx)
+  assert.equal(r.content[0].text, ref.compressBash(bigBody, "seq 2000") + "\n" + KEPT)
+}
+
+{
   // (1) A long body with the notices omp appends: compressed, notices re-appended untouched, error flag kept.
   const { fire, ctx } = setup()
   const text = bigBody + "\n" + NOTICE
@@ -73,10 +98,23 @@ const bash = (text: string, over: Record<string, any> = {}) => ({
   // (2) A body ending in a one-line JSON array is not mistaken for a notice: it is compressed with the body.
   const { fire, ctx } = setup()
   const body = bigBody + "\n[1,2,3]"
-  const tail = "\n\nWall time: 1.0 seconds"
+  const tail = "\n\n[took 1.00s]"
   const r = await fire("tool_result", bash(body + tail), ctx)
   assert.equal(r.content[0].text, ref.compressBash(body, "seq 2000") + tail)
   assert.notEqual(r.content[0].text, ref.compressBash(bigBody, "seq 2000") + "\n[1,2,3]" + tail, "peeling would keep one more line")
+}
+
+{
+  // (2b) The omp 18 notice strings no longer exist upstream: one at the end is body text and is compressed with it,
+  // while the real notice behind it is still peeled.
+  const { fire, ctx } = setup()
+  for (const stale of ["Wall time: 2.1 seconds", "Command exited with code 1", "[raw output: artifact://3]", "Ran in a copy of the busy session shell; changes here won't persist."]) {
+    const text = bigBody + "\n" + stale
+    const r = await fire("tool_result", bash(text), ctx)
+    assert.equal(r.content[0].text, ref.compressBash(text, "seq 2000"), stale)
+    const behind = await fire("tool_result", bash(text + "\n[took 1.00s]"), ctx)
+    assert.equal(behind.content[0].text, ref.compressBash(text, "seq 2000") + "\n[took 1.00s]", stale)
+  }
 }
 
 {
@@ -144,7 +182,7 @@ const bash = (text: string, over: Record<string, any> = {}) => ({
   // (8) Short output passes through: nothing returned, nothing logged.
   const { fire, ctx } = setup()
   const before = statsLines().length
-  assert.equal(await fire("tool_result", bash("ok\n\nWall time: 0.1 seconds"), ctx), undefined)
+  assert.equal(await fire("tool_result", bash("ok\n\n[took 1.00s]"), ctx), undefined)
   assert.equal(statsLines().length, before)
 }
 
