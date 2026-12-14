@@ -24,7 +24,8 @@ slice.
   someone else's rules with nothing keeping the two equal. For SDD-shaped work the block
   is the registry-resolved `SKILL.md` paths per
   [skill-resolver.md](../ecomono-sdd-shared/skill-resolver.md); for an arbitrary diff it
-  is normally the project's own standards. Either way every sub-agent reports which
+  is normally the project's own standards, since the registry lists skills and most of
+  them say nothing about the code under review. Either way every sub-agent reports which
   it received, and a report of none is about the delegator, not about the sub-agent.
 - Wait for both. Never synthesize from a partial verdict.
 - **Fix confirmed blockers without asking** while the round cap below leaves a re-judge,
@@ -76,9 +77,10 @@ contained; a round on a candidate that size without that statement is ESCALATED 
 reviewability budget this repo already committed to and already warns on. The THRESHOLD is shared;
 the MEASUREMENT is not, and the two can disagree loudly. That hook counts `master...HEAD`, which
 sees committed work only, so on a candidate that is still uncommitted it answers zero while the
-formula above answers the real size — a gap that is structural, not a stale count to correct.
-The formula above is the one that matches the frozen hash: the count has to describe the
-bytes the judges were given.
+formula above answers the real size — a gap that is structural, not a stale count to correct,
+since the formula above measures the very diff this sentence lives in and would go stale again
+on the next edit. The formula above is the one that matches the frozen hash, which is the point:
+the count has to describe the bytes the judges were given.
 
 This is **not** a reviewer tier. `sdd-orchestrator.md` is explicit that size is a reviewability
 budget and never a risk signal — a large mechanical rename does not become dangerous by being
@@ -236,7 +238,7 @@ d="$(git rev-parse --git-common-dir)/ecomono/receipts" && mkdir -p "$d" && print
 ```
 
 The first line is the verdict token alone, so a gate reads one line and refuses on anything
-but `APPROVED`. When and under which
+but `APPROVED` — an `ESCALATED` receipt blocks rather than passes. When and under which
 hash each copy is written or rewritten: steps 7-9.
 
 Two lines carry a contract and the rest are for a human opening the file. The first is the
@@ -284,7 +286,7 @@ under an invented key is worse than no receipt.
 
 `## Judgment Day — {target}` with the subject hash, the candidate's changed-line count, the
 round number, the verdict table with `Skill Resolution` beside it rather than trailing after
-the receipts — a footnote-style omission gets skimmed past, and this one was, ten
+the receipts — an omission that reads as a footnote gets skimmed past, and this one was, ten
 launches running — counts for confirmed / suspect / contradiction, fixes applied, the
 re-judgment result, the "Needs your decision" list when non-empty, both receipt locations —
 the file path and the memory key `review/{subject-hash}`, or why neither was written — and a
