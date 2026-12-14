@@ -15,8 +15,7 @@ slice.
 ## Hard rules
 
 - **Never review the code yourself.** You coordinate. Reviewing it inline forfeits the
-  independence that makes the verdict mean anything, and costs you the context you need
-  to run the rounds.
+  independence the verdict rests on and costs the context needed to run the rounds.
 - Launch **both judges in parallel**, same target, same criteria, neither seeing the
   other. Sequential launches leak the first verdict into the second.
 - **Judge and fix prompts carry the SAME standards block.** That symmetry is the
@@ -25,8 +24,7 @@ slice.
   someone else's rules with nothing keeping the two equal. For SDD-shaped work the block
   is the registry-resolved `SKILL.md` paths per
   [skill-resolver.md](../ecomono-sdd-shared/skill-resolver.md); for an arbitrary diff it
-  is normally the project's own standards, since the registry lists skills and most of
-  them say nothing about the code under review. Either way every sub-agent reports which
+  is normally the project's own standards. Either way every sub-agent reports which
   it received, and a report of none is about the delegator, not about the sub-agent.
 - Wait for both. Never synthesize from a partial verdict.
 - **Fix confirmed blockers without asking** while the round cap below leaves a re-judge,
@@ -59,8 +57,7 @@ git diff "$(git merge-base HEAD {base-branch})" | sha256sum | cut -c1-12
 
 Resolve `{base-branch}` to the change's actual base branch — `master` in this repo — never
 hardcode a name. `git diff <commit>` with no second ref compares that commit against the
-**working tree**, so committed, staged and unstaged work all land in the same hash in one
-shot.
+**working tree**, so committed, staged and unstaged work all land in the same hash.
 
 **Measure the candidate, not just name it.** The same diff answers how big it is:
 
@@ -70,19 +67,18 @@ git diff --numstat "$(git merge-base HEAD {base-branch})" | awk '{for(i=1;i<=2;i
 
 Report that count beside the hash, pass it to every judge, and record it in both copies of the
 receipt. A judge handed more candidate than it can hold reviews part of it and returns a verdict
-that reads exactly like full coverage. The size is not the defect — the silence about it is.
+that reads like full coverage. The size is not the defect — the silence about it is.
 
 Over **400 changed lines** the round states what it covered instead of leaving coverage implied:
 the judges are told the count and asked to report what they actually read against what the diff
 contained; a round on a candidate that size without that statement is ESCALATED (step 9).
-400 is not a new number invented here. It is `claude/hooks/check-diff-size.sh`'s `THRESHOLD`, the
+400 is `claude/hooks/check-diff-size.sh`'s `THRESHOLD`, the
 reviewability budget this repo already committed to and already warns on. The THRESHOLD is shared;
 the MEASUREMENT is not, and the two can disagree loudly. That hook counts `master...HEAD`, which
 sees committed work only, so on a candidate that is still uncommitted it answers zero while the
-formula above answers the real size — a gap that is structural, not a stale count to correct,
-since the formula above measures the very diff this sentence lives in and would go stale again
-on the next edit. The formula above is the one that matches the frozen hash, which is the point:
-the count has to describe the bytes the judges were given.
+formula above answers the real size — a gap that is structural, not a stale count to correct.
+The formula above is the one that matches the frozen hash: the count has to describe the
+bytes the judges were given.
 
 This is **not** a reviewer tier. `sdd-orchestrator.md` is explicit that size is a reviewability
 budget and never a risk signal — a large mechanical rename does not become dangerous by being
@@ -94,7 +90,7 @@ changes what the round DISCLOSES, never who reviews it or how many lenses run.
 `ecomono:` the frozen subject is the whole branch diff, so a mixed branch over-claims coverage; keep it clean before freezing. Ceilings and upgrade path: [references/receipt-gate.md](references/receipt-gate.md#freeze-ceilings).
 
 **Target is not a diff** — an architecture slice, a whole component, a design question —
-has no bytes to freeze. Say so explicitly: no hash, no receipt, `Baseline: none` in the
+has no bytes to freeze. Say so: no hash, no receipt, `Baseline: none` in the
 judge prompt, and the verdict is advisory rather than a delivery receipt.
 `ecomono-sdd-archive` will report the change as unreviewed, which is correct: the judgment
 reviewed a design, not a candidate.
@@ -122,8 +118,7 @@ later consumer carries that string forward instead of recomputing it.
 Classify a warning as `WARNING (real)` only when **normal intended use** can trigger it.
 Otherwise downgrade to INFO as `WARNING (theoretical)`.
 
-This distinction is the whole difference between a review that gets acted on and one that
-gets ignored. A list where a genuine bug sits beside "this would break if someone passed
+A list where a genuine bug sits beside "this would break if someone passed
 a negative array length" trains the reader to skim both.
 
 Pre-existing behaviour is never a blocker unless fixing it was the stated `Intent:`, in
@@ -145,14 +140,14 @@ makes reachable is not pre-existing.
 | Round 2+ has only theoretical warnings or suggestions | Report as INFO or suspects per step 6. Do not re-judge |
 
 One judge finding something is not proof it is wrong — it is proof the two did not
-converge, which is information about the finding, not about the judge.
+converge: information about the finding, not about the judge.
 
 ## Sequence
 
 1. Confirm the target, its one-line intent and any custom criteria. Freeze the subject hash.
 2. Build the standards block — exact file paths, one block for both sides — or warn that you
-   could not. Build it BEFORE step 3, because the judges and the fix agent have to receive the
-   same one, and the fix agent runs in steps 7 and 8 where the block is easy to forget.
+   could not. Build it BEFORE step 3: the judges and the fix agent have to receive the
+   same one, and the fix agent runs in steps 7 and 8, where it is easy to forget.
 3. Launch Judge A and Judge B concurrently. Each prompt carries `Baseline:`, the merge-base
    the subject hash was computed against, and `Intent:`, one line on what was asked for.
 4. Re-compute the subject hash. Changed from the hash this round's judges saw → **drift**:
@@ -223,7 +218,7 @@ converge, which is information about the finding, not about the judge.
    leave a verdict with no durable record. `rounds:` is the judgment's total round count,
    refreshed on every rewrite.
 10. Before any terminal action, confirm every open judgment reached a terminal state. A
-    round left hanging reads exactly like a round that passed.
+    round left hanging reads like a round that passed.
 
 ## Receipt
 
@@ -241,7 +236,7 @@ d="$(git rev-parse --git-common-dir)/ecomono/receipts" && mkdir -p "$d" && print
 ```
 
 The first line is the verdict token alone, so a gate reads one line and refuses on anything
-but `APPROVED` — an `ESCALATED` receipt blocks rather than passes. When and under which
+but `APPROVED`. When and under which
 hash each copy is written or rewritten: steps 7-9.
 
 Two lines carry a contract and the rest are for a human opening the file. The first is the
@@ -251,7 +246,7 @@ branch name and not a revision expression like `HEAD~2`. It is what lets the gat
 receipt after the base branch has absorbed part of the reviewed work: the merge-base advances,
 the diff narrows, the hash stops matching, and re-deriving from the recorded commit shows the
 bytes never moved. A branch name or a rev expression names a different commit tomorrow, so the
-gate refuses those spellings rather than resolving them; a malformed or missing `base:` forfeits only that tolerance and is not fatal.
+gate refuses those spellings rather than resolving them; a malformed or missing `base:` forfeits only that tolerance.
 
 The token is **bare**. `JUDGMENT: APPROVED` is the terminal state this skill reports in
 conversation; the receipt's first line is `APPROVED` with nothing before it. The gate
@@ -276,7 +271,7 @@ count, the judges or lenses run, the round count, the confirmed / suspect / cont
 counts, the triaged suspects and INFO items, fixes applied, accepted items, and the terminal
 verdict verbatim. `judgment_required` on the save → resolve each candidate with its own
 `suggested_relation` per [sdd-phase-common.md](../ecomono-sdd-shared/sdd-phase-common.md) §C.
-`ecomono-sdd-archive` is the second gate that reads a receipt, after the shell gate `claude/hooks/review-receipt-gate.sh` above: it searches this copy for `review/{hash}` and treats a missing one as unreviewed.
+`ecomono-sdd-archive` is the second gate that reads a receipt, after the shell gate above: it searches this copy for `review/{hash}` and treats a missing one as unreviewed.
 
 No memory store reachable → write the file anyway, say the memory copy is missing, and
 report the verdict as otherwise conversation-scoped. A verdict that lives only in this
@@ -289,7 +284,7 @@ under an invented key is worse than no receipt.
 
 `## Judgment Day — {target}` with the subject hash, the candidate's changed-line count, the
 round number, the verdict table with `Skill Resolution` beside it rather than trailing after
-the receipts — an omission that reads as a footnote gets skimmed past, and this one was, ten
+the receipts — a footnote-style omission gets skimmed past, and this one was, ten
 launches running — counts for confirmed / suspect / contradiction, fixes applied, the
 re-judgment result, the "Needs your decision" list when non-empty, both receipt locations —
 the file path and the memory key `review/{subject-hash}`, or why neither was written — and a
