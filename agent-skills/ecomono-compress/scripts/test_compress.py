@@ -25,6 +25,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -505,6 +506,38 @@ VALIDATOR_CASES = [
     ("known limit: bare numbers swapped between referents", V.validate_numbers,
      "retry 3 times, wait 5 times", "retry 5 times, wait 3 times", (True, 0, 0)),
     ("known limit: unit word changed", V.validate_numbers, "wait 30 seconds", "wait 30 minutes", (True, 0, 0)),
+    # KNOWN LIMIT (accepted on purpose): any two tokens of the same shape swapped
+    # between referents pass, not only bare numbers (same unit, same-shape dates).
+    ("known limit: same-unit values swapped between referents", V.validate_numbers,
+     "timeout 3s, delay 5s", "timeout 5s, delay 3s", (True, 0, 0)),
+    # A comma-grouped run always reads as one folded number, glued suffix kept.
+    ("thousands changed stays rejected", V.validate_numbers, "1,000", "1,500", (False, 1, 0)),
+    ("thousands to its leading part stays rejected", V.validate_numbers, "1,000 rows", "1 row", (False, 1, 0)),
+    ("thousands to its leading part, bare", V.validate_numbers, "1,000", "1", (False, 1, 0)),
+    ("list closed up cannot invent a quantity", V.validate_numbers, "rows 5, 400", "rows 5,400", (False, 1, 0)),
+    ("list parts cannot fold into another quantity", V.validate_numbers, "limit 500, max 1 user", "limit 1,500", (False, 1, 0)),
+    ("list parts with units cannot fold", V.validate_numbers, "500 ms, 1 s", "1,500 ms", (False, 1, 0)),
+    ("identity with a comma run and loose parts", V.validate_numbers,
+     "step 1 and 500 latency 1,500ms", "step 1 and 500 latency 1,500ms", (True, 0, 0)),
+    # KNOWN LIMIT (accepted on purpose): the original side folds every comma-grouped
+    # run, so a list written without spaces cannot be told from a thousands number;
+    # and a space-less list the original wrote as one number reads as that number.
+    ("known limit: compressed list without spaces", V.validate_numbers,
+     "status 200, 404, 500", "status 200,404,500", (False, 1, 0)),
+    ("known limit: original list without spaces, spaced in compressed", V.validate_numbers,
+     "status 200,404,500", "status 200, 404, 500", (False, 1, 0)),
+    ("known limit: ports list folded into one number", V.validate_numbers,
+     "ports 80,443", "ports 80443", (True, 0, 0)),
+    # Number words on the compressed side count as their quantity.
+    ("digit to a different word rejected", V.validate_numbers, "retry 3 times", "retry five times", (False, 1, 0)),
+    ("digit to its own word accepted", V.validate_numbers, "retry 3 times", "retry three times", (True, 0, 0)),
+    ("word identity accepted", V.validate_numbers, "two retries", "two retries", (True, 0, 0)),
+    ("word to a different word rejected", V.validate_numbers, "two retries", "three retries", (False, 1, 0)),
+    ("word to digit and word mixed accepted", V.validate_numbers, "pick two of the five", "pick two of 5", (True, 0, 0)),
+    ("one of two words dropped accepted", V.validate_numbers, "pick two of the five", "pick two of five", (True, 0, 0)),
+    ("word invented rejected", V.validate_numbers, "retry on failure", "retry three times on failure", (False, 1, 0)),
+    ("word consumed once", V.validate_numbers, "3 retries", "three retries, three more", (False, 1, 0)),
+    ("word outside the set stays unread", V.validate_numbers, "retry 3 times", "retry thirteen times", (True, 0, 0)),
     ("size unit changed", V.validate_numbers, "limit 64MiB", "limit 128MiB", (False, 1, 0)),
     ("hex literal changed", V.validate_numbers, "mask 0x1F", "mask 0x2F", (False, 1, 0)),
     ("identifiers unchanged", V.validate_numbers,
@@ -550,6 +583,13 @@ VALIDATOR_CASES += [
 ]
 for label, fn, orig, comp, want in VALIDATOR_CASES:
     check("validate", label, verdict(fn, orig, comp), want)
+
+# A long run of emphasis markers is scanned once: quadratic backtracking took seconds.
+for _label, _run in (("star", "*" * 50000), ("underscore-star pairs", "_*" * 20000)):
+    _t0 = time.monotonic()
+    _got = verdict(V.validate_numbers, _run, _run)
+    check("validate", f"emphasis run of {_label} is accepted", _got, (True, 0, 0))
+    truthy("validate", f"emphasis run of {_label} is linear", time.monotonic() - _t0 < 2)
 
 # validate() runs validate_numbers: a changed number rejects the file, identity never does.
 _nu_o = write("num_orig.md", "# T\n\nRetry at most 3 attempts.\n")

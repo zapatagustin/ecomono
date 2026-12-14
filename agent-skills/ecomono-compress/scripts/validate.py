@@ -85,7 +85,8 @@ NUMBER_TOKEN_REGEX = re.compile(r"(?:(?<![\w.+\-\u2212])[-+\u2212](?=\d))?\w+(?:
 # item; it states no value, so a bullet list may become an ordered one.
 ORDERED_MARKER_REGEX = re.compile(r"^([ \t]*(?:>[ \t]*)*)\d{1,9}[.)](?=\s)", re.MULTILINE)
 # ecomono: only zero and two..twelve; "one" is left out (a pronoun as often as a
-# quantity). Upgrade path: teens/tens ("twenty-one") when a real compression is
+# quantity). Words outside the set (thirteen, thirty, hundred) are not read on
+# either side. Upgrade path: teens/tens ("twenty-one") when a real compression is
 # rejected for writing one as digits.
 NUMBER_WORDS = {w: str(i) for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve".split()) if w != "one"}
@@ -97,8 +98,15 @@ _NUMBER_NEIGHBOURS = _SCALE_WORDS | frozenset((
     "eighty ninety").split())
 ALPHA_WORD_REGEX = re.compile(r"[A-Za-z]+")
 # Emphasis markers glued to a number ("_3_", "**3**") and thousands commas are not part of it.
-EMPHASIS_REGEX = re.compile(r"(?<!\w)[*_]+(?=\d)|(?<=\d)[*_]+(?!\w)")
-THOUSANDS_REGEX = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+# A run of markers is only tried from its first character, so it is scanned once.
+EMPHASIS_REGEX = re.compile(r"(?<![\w*])[*_]+(?=\d)|(?<=\d)[*_]+(?!\w)")
+# A comma-grouped run ("1,000", "200,404,500"): each comma sits between a digit and
+# exactly three digits, and the run is folded into one number on both sides.
+# ecomono: ceiling — a list written without spaces after its commas reads as one
+# number, so rewriting "200, 404, 500" as "200,404,500" (either direction) is
+# rejected and "80,443" -> "80443" is accepted. Telling a list from a thousands
+# group needs context the lexical check does not have.
+THOUSANDS_REGEX = re.compile(r"(?<!\d)\d+(?:,\d{3}(?!\d))+")
 
 
 class ValidationResult:
@@ -384,7 +392,7 @@ def _numeric_text(text):
     same tokens and cancels out, content changed or added is caught.
     """
     text = ORDERED_MARKER_REGEX.sub(r"\1", text)
-    return THOUSANDS_REGEX.sub("", EMPHASIS_REGEX.sub("", text))
+    return THOUSANDS_REGEX.sub(lambda m: m.group().replace(",", ""), EMPHASIS_REGEX.sub("", text))
 
 
 def extract_numbers(text):
@@ -428,19 +436,23 @@ def validate_numbers(orig, comp, result):
     """Error on any numeric token the compressed text has more of than the original.
 
     A changed value is an addition of the new one; a dropped number is fine.
-    A digit may stand for a standalone number word the original spelled out, once
-    per occurrence. Counted, not set-compared, so "3" cannot be invented by
-    repeating a "3" the original had once.
+    A standalone number word counts as its digit on both sides, so a digit may stand
+    for a word and a word for a digit, once per occurrence, but a word may not
+    replace a different number. Counted, not set-compared, so "3" cannot be invented
+    by repeating a "3" the original had once.
 
-    ecomono: ceiling — lexical only. Bare numbers swapped between referents
-    ("retry 3 times, wait 5 times" -> "retry 5 times, wait 3 times") and a changed
-    unit word ("30 seconds" -> "30 minutes") pass; rejecting them would reject
-    ordinary rewording. Upgrade path: a semantic check that pairs each number with
-    what it quantifies.
+    ecomono: ceiling — lexical only. Any two tokens of the same shape swapped
+    between referents pass: bare numbers ("retry 3 times, wait 5 times" -> "retry 5
+    times, wait 3 times"), values with the same unit ("timeout 3s, delay 5s" ->
+    "timeout 5s, delay 3s"), dates of one shape. A changed unit word ("30 seconds" ->
+    "30 minutes") passes too; rejecting them would reject ordinary rewording.
+    Upgrade path: a semantic check that pairs each number with what it quantifies.
     """
     allowed = extract_numbers(orig)
     allowed.update(_standalone_number_words(_numeric_text(orig)))
-    added = sorted((extract_numbers(comp) - allowed).elements())
+    found = extract_numbers(comp)
+    found.update(_standalone_number_words(_numeric_text(comp)))
+    added = sorted((found - allowed).elements())
     if added:
         result.add_error(f"Number added or changed: {added}")
 
