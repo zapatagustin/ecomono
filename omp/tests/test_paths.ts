@@ -467,6 +467,13 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     { input: '@@:open "\\u002eenv"\n@@:find\nx\n@@:rep\ny\n' }, // a JSON escape: the file is `.env`
     { input: "@@:open src/a.ts\n@@:find\nx\n@@:rep\ny\n@@:open secrets/b.txt\n@@:find\nx\n@@:rep\ny\n" }, // second file
     { path: "README.md", input: "@@:open ~/.ssh/config\n@@:find\nx\n" },
+    // edit.mode: magic: a `# path` line outside a fence (edit/magic-sections.ts PATH_HEADER, FENCE).
+    { input: "# .env\n```\nA=2\n```\n" },
+    { input: "# src/a.ts\n```\nx\n```\n# secrets/b.txt\n```\ny\n```\n" },
+    { input: "```\ncode\n```\n# ~/.ssh/config\n" },
+    { input: "# .env\r\n```\nA=2\n```\n" }, // CRLF: the \r is trailing whitespace
+    { input: "# .env   \n```\nA=2\n```\n" }, // trailing spaces after the path
+    { input: "~~~\n# .env\n~~~\n" }, // upstream's FENCE is backticks only, so `~~~` opens nothing
   ]
   for (const input of denied) {
     const r = await fire("tool_call", call("edit", input), ctx)
@@ -484,12 +491,17 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     { input: "@@:open src/a.ts\n@@:find\n.env\n@@:rep\nsecrets/x\n" }, // the sloppy body is content
     { input: "@@:open\n" }, // no target
     { input: "\\@@:open .env\n" }, // a backslash makes the row literal text
+    { input: "# src/a.ts\n```ts\nx\n```\n" }, // magic mode, an ordinary file
+    { input: "@@:open src/a.ts\n@@:find\nx\n@@:rep\ny\n" }, // sloppy mode, an ordinary file
+    { input: "```\n# .env\n```\n" }, // a fenced `# ` line is code
+    { input: "  # .env\n" }, // indented: PATH_HEADER is anchored at column 0
   ]
   for (const input of allowed) assert.equal(await fire("tool_call", call("edit", input), ctx), undefined, JSON.stringify(input))
   // A long header-like line with no `:` is linear work: the engine's own spelling of the header regex, run by
   // JavaScript's backtracking engine, is quadratic on it (seconds at this length), the one here is not.
   const started = performance.now()
   await fire("tool_call", call("edit", { path: "src/a.ts", input: `*** add${" ".repeat(100_000)}x\n` }), ctx)
+  await fire("tool_call", call("edit", { path: "src/a.ts", input: `# x${" ".repeat(100_000)}y\n` }), ctx)
   assert.ok(performance.now() - started < 1000, `a 100k-character header line took ${Math.round(performance.now() - started)} ms`)
   // Only edit reads `input`.
   assert.equal(await fire("tool_call", call("write", { path: "src/a.ts", input: "[.env#1A2B]" }), ctx), undefined)
@@ -1029,6 +1041,167 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
   ]
   for (const event of untouched) assert.equal(await fire("tool_result", event, ctx), undefined, JSON.stringify(event))
   assert.deepEqual(calls.warn, [])
+
+  // Hosted by bash: `resolve`/`reject` run as shell commands through omp's tool-command host, raw tools with no
+  // extension wrapper, so no inner event fires. The bash result carries the dispatch in details.toolCommands[], with
+  // the tool's own details as `inner` (omp: exec/tool-command-host.ts, tools/tool-commands.ts dispatchToolCommand).
+  const bashSettled = (tool: string, sourceResultDetails?: unknown, extra: object = {}) => ({
+    toolName: "bash",
+    toolCallId: "call-2",
+    input: { command: `${tool} --reason x` },
+    content: body,
+    details: {
+      toolCommands: [
+        { tool: "grep", mode: "execute", exitCode: 0, inner: { files: [".env"] } },
+        { tool, mode: "execute", exitCode: 0, inner: settledTool(tool, sourceResultDetails).details },
+      ],
+      ...extra,
+    },
+    isError: false,
+  })
+  for (const tool of ["resolve", "reject"]) {
+    for (const details of [applied("src/a.ts", "secrets/a.ts"), { files: [".env"] }]) {
+      const r = await fire("tool_result", bashSettled(tool, details), ctx)
+      const label = `bash ${tool} ${JSON.stringify(details)}`
+      assert.equal(r?.isError, true, label)
+      assert.equal(r.content.length, 1, label)
+      assert.ok(denyKeys.some((k) => r.content[0].text === notice(tool, k)), `${label}: ${r.content[0].text}`)
+      assert.deepEqual(r.details, {}, label)
+      for (const leak of ["secrets/a.ts", '".env"', "[.env#", "LINE CONTENT"]) assert.ok(!JSON.stringify(r).includes(leak), `${label}: ${leak}`)
+    }
+  }
+  // Not touched: an ordinary apply, a settle with nothing listed, a non-settle dispatch listing a denied path (its
+  // own tool is gated at its own event, not here).
+  for (const event of [bashSettled("resolve", applied("src/a.ts")), bashSettled("reject"), { ...bashSettled("resolve"), details: { toolCommands: [{ tool: "grep", inner: { files: [".env"] } }] } }]) {
+    const r = await fire("tool_result", event, ctx)
+    assert.ok(r === undefined || r.isError !== true, JSON.stringify(event))
+  }
+}
+
+// ---- bash lines that host resolve/reject (the background delivery has no tool_result hook) ----------------------
+{
+  const { fire, ctx } = setup()
+  const bashCmd = (command: string) => ({ toolName: "bash", toolCallId: "call-3", input: { command } })
+  // omp's native shell dispatches `resolve`/`reject` as any simple command, so a line that does more than call one
+  // can be moved to a background job after 60 s, whose final text reaches the model through no tool_result.
+  const deniedLines = [
+    'sleep 65; resolve "x"',
+    'sleep 65 && reject "x"',
+    'false || resolve "x"',
+    'echo a | resolve "x"',
+    'resolve "x" &',
+    'resolve "x"; sleep 65',
+    'true\nresolve "x"',
+    '(resolve "x")',
+    '{ resolve "x"; }',
+    'x=$(resolve "x")',
+    'echo `resolve x`',
+    'A=1 resolve "x"',
+    'env A=1 resolve "x"',
+    'time resolve "x"',
+    'if true; then resolve x; fi',
+    'sh -c "sleep 65; resolve x"',
+    'eval "resolve x"',
+    'echo "$(sleep 65; resolve x)"',
+    'resolve "x" > out',
+    'resolve "$(sleep 65)"',
+    'cd sub && sleep 65 && resolve x',
+    'cd sub; resolve x',
+  ]
+  for (const line of deniedLines) {
+    for (const cmd of [line, `   ${line}`, `\t${line}\n`]) {
+      const r = await fire("tool_call", bashCmd(cmd), ctx)
+      assert.equal(r?.block, true, JSON.stringify(cmd))
+      assert.match(r.reason, /`resolve` or `reject` as its own bash call/, JSON.stringify(cmd))
+    }
+  }
+  // A command word built by expansion, or one reached through eval, `sh -c`, an alias or a function body, is mixed.
+  const expandedLines = [
+    "a=res; b=olve; $a$b x",
+    'r=re; sleep 70; $r"solve" x',
+    'cat f; $(printf "\\x72esolve") x',
+    "sleep 70; re{solve,} x",
+    "sleep 70; {resolve,reject} x",
+    'sleep 70; eval "re""solve x"',
+    "alias r=resolve",
+    "alias r='cd . && reject'",
+    "f() { resolve x; }",
+    "function f { reject x; }",
+    'bash -lc "sleep 70; resolve x"',
+    'zsh -c "$x"',
+    "eval \"$x\"",
+    "sleep 70; `printf resolve` x",
+    '"$cmd" x',
+    "x=$(date) resolve y",
+    'echo "$($x)"',
+    "cat <<EOF\n$(resolve x)\nEOF",
+    'resolve "x"\rsleep 70',
+    'sleep 70\r; resolve x',
+  ]
+  for (const cmd of expandedLines) {
+    const r = await fire("tool_call", bashCmd(cmd), ctx)
+    assert.equal(r?.block, true, JSON.stringify(cmd))
+    assert.match(r.reason, /`resolve` or `reject` as its own bash call/, JSON.stringify(cmd))
+  }
+  // resolve/reject count only in command-word position: wrappers, `$(...)` of arguments and loops do not make them one.
+  const allowedLines = [
+    "git ls-files | xargs grep -n resolve",
+    "timeout 60 bun test -t reject",
+    "time grep -rn resolve src",
+    "env CI=1 npm test -- -t reject",
+    'grep -rn resolve "$HOME/src"',
+    'git commit -m "fix $(date) resolve"',
+    "git commit -m \"$(cat <<'EOF'\nfix: don't resolve merge conflict\n\nresolve merge conflict\nEOF\n)\"",
+    "git commit -m \"$(cat <<'EOF'\nresolve merge conflict\nEOF\n)\"",
+    'for f in *.ts; do grep -n reject "$f"; done',
+    "if grep -q resolve f; then echo y; fi",
+    "bash scripts/run.sh --only reject",
+    "nice -n5 make resolve",
+    'echo "$HOME reject"',
+    "sudo -u root grep resolve f",
+    "xargs -I{} grep reject {}",
+    "echo $(date) resolve",
+    "alias ll='ls -la'",
+    "f() { echo hi; }",
+  ]
+  for (const cmd of allowedLines) {
+    assert.equal(await fire("tool_call", bashCmd(cmd), ctx), undefined, JSON.stringify(cmd))
+  }
+
+  // A lone invocation finishes in the foreground and carries details, which the result check covers.
+  for (const cmd of ['resolve "x"', "  reject 'x; y'  ", 'resolve --reason "done && ok"', 'cd sub && resolve "x"', "resolve x\n", '"resolve" "x"', "re''solve x", "\\resolve x"]) {
+    assert.equal(await fire("tool_call", bashCmd(cmd), ctx), undefined, JSON.stringify(cmd))
+  }
+  // Characterization: an ordinary line, one that merely mentions the words, is untouched.
+  for (const cmd of ["ls -la", "git log --grep reject | head", "grep -rn resolve src && echo ok", "echo resolve", "sleep 65; echo done", "npm run resolve-deps", "cd sub && ls"]) {
+    assert.equal(await fire("tool_call", bashCmd(cmd), ctx), undefined, cmd)
+  }
+
+  // A result for such a command with no details.toolCommands (cancelled run, missing exit status, backgrounded start)
+  // cannot be checked: withheld. With toolCommands present the ordinary check decides.
+  for (const command of ['resolve "x"', "reject x", "cd sub && resolve x"]) {
+    for (const details of [undefined, {}, { exitCode: 1 }, { toolCommands: "x" }]) {
+      const r = await fire("tool_result", { toolName: "bash", toolCallId: "call-4", input: { command }, content: [{ type: "text", text: "LINE CONTENT" }], details, isError: false }, ctx)
+      assert.equal(r?.isError, true, `${command} ${JSON.stringify(details)}`)
+      assert.ok(!JSON.stringify(r).includes("LINE CONTENT"), command)
+    }
+  }
+  // Dispatches without an `inner` the post-check can read, an empty list and a background start are withheld too.
+  const jobStart = { async: { state: "running", jobId: "j1", type: "bash" } }
+  for (const details of [
+    { toolCommands: [] },
+    { toolCommands: [{ tool: "resolve", mode: "execute", exitCode: 0 }] },
+    { toolCommands: [{ tool: "grep", inner: { files: [] } }, { tool: "resolve" }] },
+    { toolCommands: [{ tool: "resolve", inner: "x" }] },
+    { ...jobStart },
+    { ...jobStart, toolCommands: [{ tool: "resolve", inner: {} }] },
+  ]) {
+    const r = await fire("tool_result", { toolName: "bash", toolCallId: "call-6", input: { command: 'resolve "x"' }, content: [{ type: "text", text: "LINE CONTENT" }], details, isError: false }, ctx)
+    assert.equal(r?.isError, true, JSON.stringify(details))
+    assert.ok(!JSON.stringify(r).includes("LINE CONTENT"), JSON.stringify(details))
+  }
+  const plain = await fire("tool_result", { toolName: "bash", toolCallId: "call-5", input: { command: "ls" }, content: [{ type: "text", text: "a" }], details: undefined, isError: false }, ctx)
+  assert.ok(plain === undefined || plain.isError !== true, "an ordinary bash result is not withheld")
 }
 
 console.log("test_paths: all assertions passed")
