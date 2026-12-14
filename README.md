@@ -216,7 +216,7 @@ data above instead of restating it:
 - **Denied**: the same `rm -rf /` and `rm -rf ~` literals, parsed from
   `claude/settings.template.json`; and every `permission.read` deny glob in
   `opencode/opencode.json`, matched on `read`, `write`, `edit`, `grep`, `glob`, `find`,
-  `ast_grep` and `ast_edit` across every path form omp accepts: `path` and `paths`,
+  `ast_grep` across every path form omp accepts: `path` and `paths`,
   `;` / `,` / whitespace lists, `~`, `@`, quotes, `file://`, `\` separators, `:1-5` /
   `:raw` selectors and `archive.ext:member/path` members (matched as `archive.ext/member/path`),
   each by its own name and by its symlink target. `edit` is also checked on the targets
@@ -230,9 +230,10 @@ data above instead of restating it:
   There is no valve. A `read` that omp resolved to a denied file
   (suffix matching, delimited lists, the `resolvedPath` it reports), or a directory `read`
   whose listing (two levels, hidden files included) names one, has its result withheld and
-  returned as an error, and so does a `grep`, `ast_grep`, `glob`, `find` or `ast_edit` result
+  returned as an error, and so does a `grep`, `ast_grep`, `glob` or `find` result
   that lists one, such as a `grep` with no `path`, and the `resolve` or `reject`
-  result that settles an `ast_edit` preview listing one. The notice names the glob, never the
+  result that settles a staged preview listing one. `ast_edit` is denied outright: it stages
+  previews that a bash-run `resolve` can apply without a hook (use `edit`). The notice names the glob, never the
   file, and omp's `details` (which the session file keeps and the TUI renders) are cut to their
   counts and flags. As in OpenCode the last matching key wins. The deny is a read guard: no
   result channel (content, `details`, notices, the details omp persists in the session file)
@@ -281,21 +282,18 @@ Accepted ceilings. Where omp has a native switch it is named:
 - `debug` (on by default) launches any program with any args and cwd through a DAP
   adapter, with no bash event. Set `debug.enabled: false`.
 - Writes to denied files: the path deny guards reads, so a write it cannot see goes
-  through. That covers `ast_edit` + `resolve` (a pathless or parent-rooted `ast_edit`
-  stages edits to a denied file; its preview is withheld, but `resolve` still applies
-  them, and only that result is withheld), `eval`, `debug`, and bash outside the secret gate's
-  patterns. Set `astEdit.enabled: false`, `eval.py: false` and `eval.js: false`,
+  through. That covers `eval`, `debug`, and bash outside the secret gate's
+  patterns. Set `eval.py: false` and `eval.js: false`,
   `debug.enabled: false`, or list the folders in `tools.restrictedFolders` (an approval
   prompt, blocking headless).
 - `lsp` (on by default) takes a `file` argument the path gate does not see: hover,
   definition, references or symbols on a denied file can surface its lines, and `rename`
   / `code_actions` with `apply` can edit it. Set `lsp.enabled: false`.
-- `grep`, `ast_grep`, `glob`, `find` and `ast_edit` over a parent directory (local or
+- `grep`, `ast_grep`, `glob` and `find` over a parent directory (local or
   `ssh://`), a root with glob characters such as `~/.ss*/*`, or no `path` are not blocked up
   front: the gate sees the roots a call names, not the walk. The search post-check withholds a
   result whose `details` lists a denied file, a whole result and not just that file's lines,
-  and it sees only what omp lists there. An `ast_edit` result is only a staged preview, and
-  withholding it does not discard it (the write ceiling above).
+  and it sees only what omp lists there.
 - That whole-result withhold over-blocks: a tracked file under a deny glob (a fixture
   `.pem`, a `secrets/` doc, a template inside `secrets/`) withholds every repo-wide search
   that lists it. Narrow `path` to the directories you mean.

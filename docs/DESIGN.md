@@ -959,51 +959,39 @@ either way the call was refused, so only the refusal text changes. This is not a
     files included (`tools/read.ts` `#readDirectory`, `workspace-tree.ts` `buildDirectoryTree`), and checked. Since
     18.16.0 that tree also holds the children of `node_modules`, `.git`, build outputs and caches
     (`pruneExcludedDirs: false`); `directoryEntries` re-lists every entry, so it stays a superset.
-  - `tool_result` on `grep`, `ast_grep`, `glob`, `find` and `ast_edit`: the search post-check. The path gate sees
+  - `tool_call` on `ast_edit`: denied outright (the reason: it stages previews that a bash-run `resolve` can apply
+    without a hook; use `edit`). `ast_edit` writes nothing at the event: it runs as a dry run, returns the diff as a
+    preview and stages the apply, which `resolve` runs. `resolve` and `reject` also run as shell commands, in-process
+    in omp's native shell (exec/tool-command-host.ts), so no `tool_call` hook sees them, and a gate armed by an
+    `ast_edit` result cannot cover a sibling call: omp emits the `tool_call` of every call of an assistant message
+    before any of them runs (agent-loop.ts executeToolCalls), so a `sleep 70; resolve r` in the same message is judged
+    first. A hand-written bash lexer for the `resolve` routes was bypassed in every probed form and was
+    super-polynomial on `"$(` repeated; a stack gate mirroring omp's staged-preview queue failed on that timing. With
+    no preview staged, `resolve` has nothing to apply. A bash-hosted `ast_edit` (omp mounts discoverable built-ins as
+    shell commands) runs through `ExtensionToolWrapper` (sdk.ts:4473-4474), which fires `tool_call` too
+    (extensibility/extensions/wrapper.ts:374), so the same deny covers it. Ceiling: a preview staged by a custom tool
+    through `queueResolveHandler` (tools/resolve.ts); the two `resolve`/`reject` post-checks below stay for it.
+  - `tool_result` on `grep`, `ast_grep`, `glob`, `find`: the search post-check. The path gate sees
     only the roots a call names, and a grep with no `path` returned lines of tracked `server.key`, `secrets/a.txt`
     and `.env` on omp 18.13.3. The paths omp lists in `details` (`files` and `fileMatches[].path` for grep and
     `ast_grep`, `binaryMatches` for grep (the binary files that also match, since 18.20.0), `files` for glob,
     `hits[].rel` and `lexicalFallback[].rel` for find (keyword lines with their snippets, listed when every judge
-    request failed, since 18.20.3), `files` and `fileReplacements[].path` for `ast_edit`, and
-    `parseErrors` for `ast_grep` and `ast_edit`, which names every file that failed to parse or to read, matched or
+    request failed, since 18.20.3), and
+    `parseErrors` for `ast_grep`, which names every file that failed to parse or to read, matched or
     not, as `<path>: <error>` or `<pattern>: <path>: <error>`, so every `: ` segment is checked) go
     through the same deny check, and a match withholds the whole result as an error, the way the read post-check
-    does. A result is not filtered per file, because the text is not parsed. `ast_edit` writes nothing at the
-    event: it runs as a dry run (`dryRun: true`), returns the diff as a preview and stages the apply, which runs
-    when the model calls `resolve` with a reason (`xd://resolve` before omp 19.1.0). Withholding a preview hides the
-    diff and leaves the apply staged; the notice steers the model to `reject`, which is advice, not a guard.
+    does. A result is not filtered per file, because the text is not parsed.
   - `tool_result` on `resolve` or `reject` (omp 19; called directly): the
     result that settles a staged preview carries the source tool's own apply or reject result in
-    `details.sourceResultDetails` (for `ast_edit`, its `files`, `fileReplacements` and `parseErrors`; the applied diff
-    lines are in the text), which goes through the same deny check and is withheld like a search result. `ast_edit`
-    registers no reject handler, so only `resolve` carries a result for it; a custom tool's `reject` may.
+    `details.sourceResultDetails` (for a custom tool's preview, its `files`, `fileReplacements` and `parseErrors`; the
+    applied diff lines are in the text), which goes through the same deny check and is withheld like a search
+    result. `ast_edit` is denied at `tool_call`, so only a custom tool stages a preview here.
   - `tool_result` on `bash` with `details.toolCommands[]` (omp 19, `tools.commands` on by default): `resolve` and
     `reject` also run as shell commands through omp's tool-command host as raw tools, with no extension wrapper, so no
     inner `tool_call` or `tool_result` fires for them (verified in the code path, exec/tool-command-host.ts and
     tools/tool-commands.ts; not by a live run). The applied diff lines reach the bash output text and the tool's details sit
     in `toolCommands[].inner`. Every dispatch whose `tool` is `resolve` or `reject` has `inner.sourceResultDetails`
     checked like the direct result and the whole bash result is withheld on a match.
-    The check needs `details.toolCommands`, which a cancelled run or a missing exit status (bash.ts throws a bare
-    `ToolError`) and an auto-backgrounded run lack: a foreground call moves to a background job after 60 s
-    (`FOREGROUND_WINDOW_MS`, async/auto-background.ts) with no model flag, and the job's final text arrives as an
-    `async-result` message that passes no `tool_result` hook. So the `tool_call` for bash denies, fail closed, any line
-    that invokes `resolve` or `reject` and is not exactly that one invocation (an optional leading `cd <dir> &&`, which
-    omp hoists, is allowed): `;`, `&&`, `||`, `|`, `&`, newline, subshell, redirect, assignment prefix, wrapper (`env`,
-    `time`, `sh -c`, `eval`) and quoted spellings are all mixed. A command word built by expansion (`$a$b`, `$(...)`,
-    a backtick, `re{solve,}`, `$'..'`) is mixed too, as are an `eval` or `sh -c` string, an `alias NAME=VALUE` value
-    and a function body that would be mixed or lone itself, so a name that omp dispatches after the shell expands the
-    line, or one defined in an earlier call, cannot reach it. Only the command word counts (after assignments, a
-    hoisted `cd X &&`, and the wrappers `env`, `time`, `timeout N`, `nice`, `nohup`, `command`, `builtin`, `exec`,
-    `xargs`, `sudo`; `$(...)` and backticks are scanned the same way), so `grep -rn resolve src`, `xargs grep resolve` or
-    a commit message that says "resolve" are not denied. An unquoted `\r` makes a line that mentions one mixed
-    (upstream's `isToolCommandLine` rejects it). A bash result for a staged line is withheld when it has no
-    `toolCommands`, an empty list, a dispatch without an `inner` object, or the background-start marker
-    `details.async`. A lone `resolve` can still be backgrounded (steer, detach, approval), which is why the result
-    check fails closed. The scan is lexical and over-blocks (any `$`-built command word is denied).
-    `propose` and `report_issue` come from the same special-commands set but return a plan verdict and an issue
-    receipt, not file content, so they are not gated. Ceiling: a command name read at run time from a file or an
-    earlier call's environment (`source f`, `. f`), a glob or PATH trick that resolves to the tool command, and an
-    expansion other than `$(...)` or a backtick inside an unquoted heredoc body.
   - `tool_result` on `write` with `details.xdev` (omp 18: the settle result of `xd://resolve` / `xd://reject`, in
     `details.xdev.inner.sourceResultDetails`): inert since omp 19.1.0 removed `xd://`, kept in place and checked the
     same way; removing it is an owner decision.
@@ -1015,10 +1003,10 @@ either way the call was refused, so only the refusal text changes. This is not a
     A seance child loaded no extensions (`task/seance-policy.ts` at v18.16.0), so its `read`, `grep` and `glob`
     skipped the deny, an accepted ceiling until omp 18.20.3 removed the `seance` agent. Writes to a denied file the
     path gate cannot see are an accepted ceiling, in the class of `eval` and `debug`, which already read and write
-    anything: `ast_edit` + `resolve`, `eval`, `debug`, and bash outside the secret gate's patterns. Refusing `xd://resolve` after a withheld preview was tried on omp 18 and cannot converge:
-    `ast_edit` ran as the `xd://ast_edit` device by default, so its `tool_call` fired nested, after a resolve in
-    the same message was already judged; `xd://resolve` had spellings (tab, LF, CR inside it) a text match misses;
-    and, on omp 19, `resolve` takes only a reason, so no `tool_call` says which staged preview it applies; and abort and `turn_start` ordering leave windows. omp's switches cover it instead: `astEdit.enabled: false`,
+    anything: `eval`, `debug`, and bash outside the secret gate's patterns. Gating `resolve` after a withheld
+    preview cannot converge (on omp 18 `xd://resolve` had spellings a text match misses and `ast_edit` fired its
+    `tool_call` nested; on omp 19 `resolve` takes only a reason, runs in-process in bash, and a call of the same
+    message is judged before the preview exists), so `ast_edit` itself is denied. omp's switches cover the rest:
     `eval.py: false` and `eval.js: false`, `debug.enabled: false`, or `tools.restrictedFolders`, an approval prompt
     for any call at or below a listed folder (`tools/approval.ts` `restrictedFolderReason`), which blocks headless.
   - Both post-checks name the glob in their notice, never the file, so a notice carries no path the model did not
@@ -1110,7 +1098,7 @@ to hide them.
 | Search leak the post-check cannot see | A denied file's lines observed in a search result the post-check passed (its `details` lacked the path) | `tools.restrictedFolders`: an approval prompt for any call at or below a listed folder and for a recursive search rooted above one, in every approval mode, blocking headless (`tools/approval.ts` `restrictedFolderReason`); it does not filter inside the search |
 | `lsp` file argument | A leak observed | Add `lsp` `input.file` to the path gate, or `lsp.enabled: false` |
 | `debug` launch | A `launch` observed in a session | Run the bash scripts on `[program, ...args].join(' ')` |
-| Writes to denied files | A denied file written through `ast_edit` + `resolve` (`xd://resolve` on omp 18) in a session | `astEdit.enabled: false`, or `tools.restrictedFolders` |
+| Writes to denied files | A denied file written through `eval`, `debug` or bash in a session | `eval.py: false` and `eval.js: false`, `debug.enabled: false`, or `tools.restrictedFolders` |
 | `artifact://` read of a withheld result | One observed | Record N from the replaced content and deny `read artifact://N` |
 | Prompt capture of omp's own prompts | Synthetic prompts observed in the memory database | Capture from `message_start` and keep `role === "user" && !synthetic && attribution !== "agent"` (needs `message_start` in `fake-pi.ts`) |
 | omp-only machines | Requested | Repoint prose from `~/.claude/skills` to `~/.agents/skills` |
@@ -1145,7 +1133,7 @@ mirror table: the read post-check (`details.{suffixResolution,displayReadTargets
 search post-check (`details.{files,fileMatches,binaryMatches,fileReplacements,hits,lexicalFallback,parseErrors}`)
 and the `details` it replaces, the resolve/reject result withhold (`details.sourceResultDetails`; `write`
 `details.xdev.inner.sourceResultDetails` on omp 18), the
-`sourceSession` deny, edit and `ast_edit` inputs, prompt capture, the compaction style and the `ui.confirm` flow. The
+`sourceSession` deny, edit inputs, prompt capture, the compaction style and the `ui.confirm` flow. The
 upgrade protocol in the README starts here. Ranges are relative to the omp, pi-tui and pi-utils package sources and
 to the tagged pi-edit repository; the `ecomono:` comments in `omp/extensions/ecomono/index.ts` cite them at the code
 that mirrors them.
@@ -1179,15 +1167,15 @@ Surfaces relied on:
   `setInterval`, `sessionManager.getSessionId()`; `pi.exec`, `pi.logger`, `pi.pi.VERSION` (a lazy SDK getter in
   19.6.1, read on a prompt rather than at startup).
 - Tool inputs: `bash.command` (`cwd` is gone since omp 19.3.0; the extension still reads it, inertly), `gitlab.op`, `read.path` (selectors, `;` lists, `file://`), `grep`/`glob`/`find`/`write`/
-  `ast_grep.path`, `edit.{path,paths,input}`, `ast_edit.paths`, `github.op`,
+  `ast_grep.path`, `edit.{path,paths,input}`, `github.op`,
   `task.{context,agent,task,steps,tasks[]}`; read
   `details.{suffixResolution,displayReadTargets,resolvedPath,isDirectory}`; search `details.{files,fileMatches,binaryMatches,hits,lexicalFallback}`,
-  `ast_edit` `details.{files,fileReplacements}` and `ast_grep` / `ast_edit` `details.parseErrors`; the `resolve` / `reject` result `details.sourceResultDetails`
+  `ast_grep` `details.parseErrors`; the `resolve` / `reject` result `details.sourceResultDetails`
   (omp 19; `details.xdev.{tool,inner.sourceResultDetails}` of the `xd://resolve` / `xd://reject` write result on omp 18).
 - Output notices, MCP tool naming `mcp__ecomono_memory_<tool>`, MCP file discovery and the dashboard writer,
   `RULES.md`/`PERSONALITY.md`/agents/commands discovery, skills from `~/.agents/skills`, Handlebars command
   rendering, role aliases `@smol`/`@task`/`@slow`, `model.toolCallLoopGuard`, `shellMinimizer.enabled`, the
-  `debug.enabled` / `eval.py` / `eval.js` / `lsp.enabled` / `astEdit.enabled` defaults behind the
+  `debug.enabled` / `eval.py` / `eval.js` / `lsp.enabled` defaults behind the
   accepted ceilings, `tools.restrictedFolders`, `bash.patterns`.
 
 Last re-diff, omp tag v18.22.0 to tag v19.6.1 (rev 5ab17fa, github can1357/oh-my-pi), over the omp package sources and
@@ -1201,7 +1189,7 @@ typing. Changed upstream, and handled here:
   left to the owner: github `pr_update`, gitlab `mr_update`, `mr_note`, `mr_discussion_resolve`, `job_retry`.
 - `resolve` and `reject` are tools (they were `write`s to `xd://resolve` and `xd://reject`); the settled preview's
   `details.sourceResultDetails` carries the source tool's files and diff lines, so both are post-checked like a search
-  result. Only `resolve` carries them for `ast_edit` (it registers no reject handler).
+  result. `ast_edit` is denied at `tool_call`, so only a custom tool's preview reaches them.
 - `edit.mode` defaults to `sloppy`, whose file header is `@@:open <path>` (the `*** Edit File:` form is display-only
   history), and the event normalizer reads no path from it: `editTargets` now reads it, with the JSON-string decode. New
   `edit.mode: magic` names files as `# path` lines outside code fences, now mirrored by `editTargets`; it over-matches
