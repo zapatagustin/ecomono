@@ -120,6 +120,7 @@ After each compression, `scripts/validate.py` checks deterministically:
 | **URLs** | Set equality — none lost, none added |
 | **Paths** | Lost path-like match: error. Lost idiom/date/numeric match (e.g. "and/or", "2024/01/15", "3/15"): warning. Added path: warning |
 | **Inline codes** | No backtick content lost |
+| **Numbers** | Error if the compressed text has a number the original lacks (changed or invented). A glued unit or `%` is part of the number (`30s` is not `30m`), dates, versions and ranges compare whole, code and URLs are checked too. Dropped numbers pass, as do `1,000` for `1000` and a standalone zero or two..twelve written as digits |
 | **Bullets** | Count within 15% of original |
 
 Validation failure → re-run compression → max 3 attempts total. Still fails → restore original from backup.

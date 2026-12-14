@@ -451,9 +451,112 @@ VALIDATOR_CASES = [
     ("inline code count dropped", V.validate_inline_codes, "`a` `a`", "`a`", (False, 1, 0)),
     ("inline code invented", V.validate_inline_codes, "`a`", "`a` `z`", (True, 0, 1)),
     ("inline code none either side", V.validate_inline_codes, "prose", "prose", (True, 0, 0)),
+    # Characterization pins: validators that already exist ignore a changed
+    # number — only validate_numbers owns that, so these must hold unchanged.
+    ("pin: paths ignore a changed number", V.validate_paths, "at most 3 attempts", "max 5 attempts", (True, 0, 0)),
+    ("pin: inline code unchanged by numbers", V.validate_inline_codes, "`a` 3 times", "`a` 5 times", (True, 0, 0)),
+    # Numbers: only ADDED values are errors (a dropped sentence is fine). A
+    # changed value is an addition of the new one. Digits that replace a number
+    # the original spelled out are allowed; identifiers compare as whole tokens.
+    ("number changed", V.validate_numbers, "retry at most 3 attempts", "max 5 attempts", (False, 1, 0)),
+    ("number invented", V.validate_numbers, "retry on failure", "retry 4 times on failure", (False, 1, 0)),
+    ("number identical", V.validate_numbers, "wait 30s, 2.5% of 1,000", "wait 30s, 2.5% of 1,000", (True, 0, 0)),
+    ("number dropped is fine", V.validate_numbers, "retry 3 times. Wait 10s.", "retry.", (True, 0, 0)),
+    ("number repeated beyond original", V.validate_numbers, "3 retries", "3 retries, then 3 more", (False, 1, 0)),
+    ("decimal changed", V.validate_numbers, "ratio 0.5", "ratio 5", (False, 1, 0)),
+    ("decimal changed digit", V.validate_numbers, "ratio 0.5", "ratio 0.6", (False, 1, 0)),
+    # Thousands separators are normalised (changed from a pinned reject): "1,000" and "1000" are one value.
+    ("thousands separator dropped is accepted", V.validate_numbers, "1,000 rows", "1000 rows", (True, 0, 0)),
+    ("thousands separator added is accepted", V.validate_numbers, "1000 rows", "1,000 rows", (True, 0, 0)),
+    ("thousands to k stays rejected", V.validate_numbers, "1,000 rows", "1k rows", (False, 1, 0)),
+    ("emphasis underscore around number", V.validate_numbers, "retry 3 times", "retry _3_ times", (True, 0, 0)),
+    ("emphasis star around number", V.validate_numbers, "retry 3 times", "retry *3* times", (True, 0, 0)),
+    ("emphasis bold around number", V.validate_numbers, "retry 3 times", "retry **3** times", (True, 0, 0)),
+    ("emphasis does not hide a changed number", V.validate_numbers, "retry 3 times", "retry **5** times", (False, 1, 0)),
+    ("ordinal word to suffix stays rejected", V.validate_numbers, "first", "1st", (False, 1, 0)),
+    ("twice to 2x stays rejected", V.validate_numbers, "twice", "2x", (False, 1, 0)),
+    ("thirteen to 13 stays rejected", V.validate_numbers, "thirteen", "13", (False, 1, 0)),
+    ("list rewritten inline stays rejected", V.validate_numbers, "1. a\n2. b", "(1) a (2) b", (False, 1, 0)),
+    ("version changed", V.validate_numbers, "needs 1.2.3", "needs 1.2.4", (False, 1, 0)),
+    ("version prefix changed", V.validate_numbers, "use v2", "use v3", (False, 1, 0)),
+    ("percent changed", V.validate_numbers, "90% coverage", "80% coverage", (False, 1, 0)),
+    ("sign dropped", V.validate_numbers, "offset -5", "offset 5", (False, 1, 0)),
+    ("date part changed", V.validate_numbers, "on 2026-12-14", "on 2026-12-15", (False, 1, 0)),
+    ("unit number changed", V.validate_numbers, "timeout 30s", "timeout 60s", (False, 1, 0)),
+    # A glued suffix (letters or %) is part of the token; a spaced unit is not merged.
+    ("unit spaced to glued is rejected", V.validate_numbers, "timeout 30 s", "timeout 30s", (False, 1, 0)),
+    ("unit word to glued is rejected", V.validate_numbers, "wait 30 seconds", "wait 30s", (False, 1, 0)),
+    ("unit suffix changed s->m", V.validate_numbers, "timeout 30s", "timeout 30m", (False, 1, 0)),
+    ("unit suffix dropped", V.validate_numbers, "timeout 30s", "timeout 30", (False, 1, 0)),
+    ("unit suffix case-insensitive", V.validate_numbers, "limit 64MiB", "limit 64mib", (True, 0, 0)),
+    ("size unit changed MiB->GiB", V.validate_numbers, "limit 64MiB", "limit 64GiB", (False, 1, 0)),
+    ("unit ms->s", V.validate_numbers, "5ms", "5s", (False, 1, 0)),
+    ("percent dropped", V.validate_numbers, "50% cache", "50 cache", (False, 1, 0)),
+    ("percent invented", V.validate_numbers, "10 items", "10% items", (False, 1, 0)),
+    ("hex compared whole", V.validate_numbers, "mask 0xAB", "mask 0xCD", (False, 1, 0)),
+    ("hex case-insensitive", V.validate_numbers, "mask 0xAB", "mask 0xab", (True, 0, 0)),
+    # Date/version/range shapes are compared whole; values swapped inside one change the token.
+    ("date parts swapped", V.validate_numbers, "2026-12-14", "2026-14-12", (False, 1, 0)),
+    ("range changed", V.validate_numbers, "3-5 retries", "3-6 retries", (False, 1, 0)),
+    ("time changed", V.validate_numbers, "at 10:30", "at 10:45", (False, 1, 0)),
+    ("values swapped between quantities", V.validate_numbers, "retry 3 times, timeout 5s", "retry 5 times, timeout 3s", (False, 1, 0)),
+    # KNOWN LIMIT (accepted on purpose): bare numbers swapped between referents of
+    # the same unit word, and a changed unit WORD, are not decidable lexically.
+    ("known limit: bare numbers swapped between referents", V.validate_numbers,
+     "retry 3 times, wait 5 times", "retry 5 times, wait 3 times", (True, 0, 0)),
+    ("known limit: unit word changed", V.validate_numbers, "wait 30 seconds", "wait 30 minutes", (True, 0, 0)),
+    ("size unit changed", V.validate_numbers, "limit 64MiB", "limit 128MiB", (False, 1, 0)),
+    ("hex literal changed", V.validate_numbers, "mask 0x1F", "mask 0x2F", (False, 1, 0)),
+    ("identifiers unchanged", V.validate_numbers,
+     "a11y sha256 utf-8 v2 x86_64 IPv6 i18n", "IPv6 v2 a11y, sha256 x86_64 utf-8", (True, 0, 0)),
+    ("identifier compressed to new one", V.validate_numbers, "accessibility", "a11y", (False, 1, 0)),
+    ("ordered list from bullets", V.validate_numbers, "- a\n- b\n- c", "1. a\n2) b\n3. c", (True, 0, 0)),
+    ("number glued to marker-like text still counts", V.validate_numbers, "do it", "do it 2. now", (False, 1, 0)),
+    # Code and URLs are not masked: preserved content cancels out, changed content is caught.
+    ("fenced code unchanged", V.validate_numbers, "```\nx = 3\n```", "```\nx = 3\n```", (True, 0, 0)),
+    ("fenced code changed", V.validate_numbers, "```\nx = 3\n```", "```\nx = 5\n```", (False, 1, 0)),
+    ("indented code unchanged", V.validate_numbers, "para\n\n    x = 3\n", "para\n\n    x = 3\n", (True, 0, 0)),
+    ("indented code changed", V.validate_numbers, "para\n\n    x = 3\n", "para\n\n    x = 5\n", (False, 1, 0)),
+    ("list continuation changed", V.validate_numbers, "- a\n\n    wait 3 s\n", "- a\n\n    wait 5 s\n", (False, 1, 0)),
+    ("inline code unchanged", V.validate_numbers, "use `-n 3`", "use `-n 3`", (True, 0, 0)),
+    ("inline code changed", V.validate_numbers, "use `-n 3`", "use `-n 5`", (False, 1, 0)),
+    ("number wrapped in backticks", V.validate_numbers, "retry at most 3 attempts", "retry at most `5` attempts", (False, 1, 0)),
+    ("url unchanged", V.validate_numbers, "see https://a.io/v1/2", "see https://a.io/v1/2", (True, 0, 0)),
+    ("url changed", V.validate_numbers, "see https://a.io/v1/2", "see https://a.io/v1/9", (False, 1, 0)),
+    ("number in prose beside code still checked", V.validate_numbers, "`x` 3 times", "`x` 5 times", (False, 1, 0)),
+]
+# A spelled-out number may become its digit (zero..twelve), once per occurrence.
+# "one" is not licensed: it is a pronoun as often as a quantity.
+for _i, _w in enumerate("zero one two three four five six seven eight nine ten eleven twelve".split()):
+    if _w == "one":
+        continue
+    VALIDATOR_CASES += [
+        (f"number word {_w} -> {_i}", V.validate_numbers, f"{_w} retries", f"{_i} retries", (True, 0, 0)),
+        (f"number word {_w.upper()} -> {_i}", V.validate_numbers, f"{_w.upper()} retries", f"{_i} retries", (True, 0, 0)),
+    ]
+VALIDATOR_CASES += [
+    ("number word covers only its own digit", V.validate_numbers, "two retries", "3 retries", (False, 1, 0)),
+    ("number word covers one occurrence", V.validate_numbers, "two retries", "2 retries, 2 more", (False, 1, 0)),
+    ("number word one is not licensed", V.validate_numbers, "one retry", "1 retry", (False, 1, 0)),
+    ("pronoun one is not a quantity", V.validate_numbers, "Retry on failure; pick one", "Retry 1 time; pick", (False, 1, 0)),
+    ("compound number word", V.validate_numbers, "one hundred requests", "1 requests", (False, 1, 0)),
+    ("hyphenated number word", V.validate_numbers, "twenty-one items", "1 items", (False, 1, 0)),
+    ("hyphenated number word, right half", V.validate_numbers, "twenty-two items", "2 items", (False, 1, 0)),
+    ("scale word follows", V.validate_numbers, "ten thousand", "10k", (False, 1, 0)),
+    ("scale word follows, digits", V.validate_numbers, "two hundred", "2 hundred", (False, 1, 0)),
+    ("tens word precedes", V.validate_numbers, "twenty two items", "2 items", (False, 1, 0)),
+    ("and-bridged compound", V.validate_numbers, "one hundred and five items", "5 items", (False, 1, 0)),
+    ("digit to word is fine", V.validate_numbers, "2 retries", "two retries", (True, 0, 0)),
 ]
 for label, fn, orig, comp, want in VALIDATOR_CASES:
     check("validate", label, verdict(fn, orig, comp), want)
+
+# validate() runs validate_numbers: a changed number rejects the file, identity never does.
+_nu_o = write("num_orig.md", "# T\n\nRetry at most 3 attempts.\n")
+truthy("validate", "validate() rejects a changed number",
+       any("Number" in e for e in V.validate(_nu_o, write("num_bad.md", "# T\n\nMax 5 attempts.\n")).errors))
+check("validate", "validate() identity has no number error",
+      [e for e in V.validate(_nu_o, _nu_o).errors if "Number" in e], [])
 
 # _is_pathlike carve-outs, direct: sentence-final period must not defeat the
 # idiom/date carve-outs, two-segment bare-numeric tokens must carve out too,

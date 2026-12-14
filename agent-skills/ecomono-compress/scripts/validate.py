@@ -75,6 +75,31 @@ IDIOM_STOPLIST = frozenset({
 # existence check (`Path(s).exists()` relative to repo root).
 DIGITS_REGEX = re.compile(r"^\d+$")
 
+# One numeric token: an optional sign (only where it cannot be a range or hyphen
+# between words), a word, then dot/colon/slash/hyphen joined digit groups
+# ("1.2.3", "2026-12-14", "10:30", "3-5") and a glued "%". The whole token is
+# compared, so a changed unit suffix ("30s" vs "30m"), a dropped "%" or swapped
+# date parts are different tokens. Thousands separators are removed beforehand.
+NUMBER_TOKEN_REGEX = re.compile(r"(?:(?<![\w.+\-\u2212])[-+\u2212](?=\d))?\w+(?:[-/.:]\d\w*)*%?")
+# "1." / "2)" opening a line (optionally inside a blockquote) numbers a list
+# item; it states no value, so a bullet list may become an ordered one.
+ORDERED_MARKER_REGEX = re.compile(r"^([ \t]*(?:>[ \t]*)*)\d{1,9}[.)](?=\s)", re.MULTILINE)
+# ecomono: only zero and two..twelve; "one" is left out (a pronoun as often as a
+# quantity). Upgrade path: teens/tens ("twenty-one") when a real compression is
+# rejected for writing one as digits.
+NUMBER_WORDS = {w: str(i) for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve".split()) if w != "one"}
+# Words that, next to a licensed word, make it part of a larger number.
+_SCALE_WORDS = frozenset("hundred thousand million billion".split())
+_NUMBER_NEIGHBOURS = _SCALE_WORDS | frozenset((
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+    "fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy "
+    "eighty ninety").split())
+ALPHA_WORD_REGEX = re.compile(r"[A-Za-z]+")
+# Emphasis markers glued to a number ("_3_", "**3**") and thousands commas are not part of it.
+EMPHASIS_REGEX = re.compile(r"(?<!\w)[*_]+(?=\d)|(?<=\d)[*_]+(?!\w)")
+THOUSANDS_REGEX = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+
 
 class ValidationResult:
     def __init__(self):
@@ -352,6 +377,73 @@ def validate_inline_codes(orig, comp, result):
             result.add_warning(f"Inline code added: {added}")
 
 
+def _numeric_text(text):
+    """Text for the numeric check: nothing is masked except ordered-list markers.
+
+    Code and URLs stay in: content preserved identically gives both sides the
+    same tokens and cancels out, content changed or added is caught.
+    """
+    text = ORDERED_MARKER_REGEX.sub(r"\1", text)
+    return THOUSANDS_REGEX.sub("", EMPHASIS_REGEX.sub("", text))
+
+
+def extract_numbers(text):
+    """Counter of numeric tokens; digit-led tokens (30s, 50%, 0xAB) compare case-insensitively."""
+    found = Counter()
+    for tok in NUMBER_TOKEN_REGEX.findall(_numeric_text(text)):
+        if any(c.isdigit() for c in tok):
+            found[tok.lower() if re.match(r"[-+\u2212]?\d", tok) else tok] += 1
+    return found
+
+
+def _standalone_number_words(text):
+    """Digits for the number words that stand alone: not hyphen-joined, not next to
+    another number word or a scale word ("twenty-one", "one hundred", "ten thousand")."""
+    words = list(ALPHA_WORD_REGEX.finditer(text))
+    digits = []
+    for i, m in enumerate(words):
+        w = m.group().lower()
+        if w not in NUMBER_WORDS:
+            continue
+        pre = text[m.start() - 1] if m.start() else " "
+        post = text[m.end()] if m.end() < len(text) else " "
+        if pre in "-_" or post in "-_" or pre.isalnum() or post.isalnum():
+            continue
+        prev = words[i - 1] if i else None
+        nxt = words[i + 1] if i + 1 < len(words) else None
+        if prev is not None and not text[prev.end():m.start()].strip():
+            pw = prev.group().lower()
+            if pw in _NUMBER_NEIGHBOURS:
+                continue
+            # "hundred and five": "and" bridges a scale word to this one
+            if pw == "and" and i > 1 and words[i - 2].group().lower() in _SCALE_WORDS:
+                continue
+        if nxt is not None and not text[m.end():nxt.start()].strip() and nxt.group().lower() in _NUMBER_NEIGHBOURS:
+            continue
+        digits.append(NUMBER_WORDS[w])
+    return digits
+
+
+def validate_numbers(orig, comp, result):
+    """Error on any numeric token the compressed text has more of than the original.
+
+    A changed value is an addition of the new one; a dropped number is fine.
+    A digit may stand for a standalone number word the original spelled out, once
+    per occurrence. Counted, not set-compared, so "3" cannot be invented by
+    repeating a "3" the original had once.
+
+    ecomono: ceiling — lexical only. Bare numbers swapped between referents
+    ("retry 3 times, wait 5 times" -> "retry 5 times, wait 3 times") and a changed
+    unit word ("30 seconds" -> "30 minutes") pass; rejecting them would reject
+    ordinary rewording. Upgrade path: a semantic check that pairs each number with
+    what it quantifies.
+    """
+    allowed = extract_numbers(orig)
+    allowed.update(_standalone_number_words(_numeric_text(orig)))
+    added = sorted((extract_numbers(comp) - allowed).elements())
+    if added:
+        result.add_error(f"Number added or changed: {added}")
+
 # ---------- Main ----------
 
 
@@ -370,6 +462,7 @@ def validate(original_path: Path, compressed_path: Path) -> ValidationResult:
     validate_paths(orig, comp, result)
     validate_bullets(orig, comp, result)
     validate_inline_codes(orig, comp, result)
+    validate_numbers(orig, comp, result)
 
     return result
 
