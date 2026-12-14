@@ -97,6 +97,9 @@ export function getDb(): Database {
   // BEGIN IMMEDIATE) was already covered; the switch itself was not.
   d.run("PRAGMA busy_timeout = 5000")
   d.run("PRAGMA journal_mode=WAL")
+  // Cap the WAL file left on disk after a checkpoint (64 MiB); without it the file
+  // never shrinks back from its peak size. Per-connection, and this is the only open.
+  d.run("PRAGMA journal_size_limit = 67108864")
   d.run("PRAGMA foreign_keys=ON")
   initSchema(d)
   migrateFromEngram(d)

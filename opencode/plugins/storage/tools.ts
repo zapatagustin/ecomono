@@ -221,9 +221,9 @@ const rawRegistry: MemTool[] = [
   },
   {
     name: "mem_timeline",
-    description: "Chronological list of recent observations (id, title, type, date).",
+    description: "Chronological list of recent observations (id, title, type, date) — defaults to the current project, pass project to scope elsewhere or \"*\" for all projects.",
     args: { project: z.string().optional(), limit: z.number().optional() },
-    handler: (a) => ({ observations: Obs.timeline(a.project ? proj(a.project) : undefined, a.limit) }),
+    handler: (a) => ({ observations: Obs.timeline(guard(a.project), a.limit) }),
   },
   {
     name: "mem_pin",

@@ -57,6 +57,11 @@ assert.throws(() => call("mem_save_prompt", { session_id: "sess-admission", cont
   /prompt content is required/, "mem_save_prompt rejects whitespace-only content")
 
 assert((call("mem_timeline", { project: P }) as any).observations.length === 1, "mem_timeline")
+// omitted -> current project only; "*" -> every project (same marker as the mem_pin guard)
+const tl = (args: any) => (call("mem_timeline", args) as any).observations.map((r: any) => r.id)
+assert(tl({ project: "not-" + P }).join() === String(foreign.id), "mem_timeline explicit project still filters")
+assert(tl({}).join() === String(saved.id), "mem_timeline default is the current project only")
+assert(tl({ project: "*" }).length === 2, 'mem_timeline "*" lists every project')
 assert((call("mem_stats", { project: P }) as any).observations === 1, "mem_stats")
 assert((call("mem_suggest_topic_key", { title: "Auth Model!" }) as any).topic_key === "auth-model", "mem_suggest_topic_key")
 
