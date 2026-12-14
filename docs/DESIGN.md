@@ -81,7 +81,8 @@ persona block (`CLAUDE.md` on Claude Code, `RULES.md` on omp), so the style now 
 the block does not say: the cold/deep-dive wording, the before/after example, the exact-terms and
 persona-scope elaborations, and the build and mentor clauses with no counterpart. It keeps its
 `## Comportamiento mentor` heading because `omp/tests/smoke.sh` uses it to prove `PERSONALITY.md`
-reached the prompt. Ceiling: no check ties the style to the block, so a rule added to the style
+reached the prompt (on omp 19 a print run and every subagent get no personality block, `sdk.ts:5062`, so the smoke only checks that
+`PERSONALITY.md` is linked and carries the heading). Ceiling: no check ties the style to the block, so a rule added to the style
 alone is invisible to opencode, which never loads it.
 
 They had already diverged. `opencode/AGENTS.md` was missing the entire "default cold, deep-dive
@@ -823,7 +824,7 @@ repo is hooks and drift checks rather than prose.
 
 ## omp target
 
-omp (oh-my-pi) is the third harness, tested against 18.22.0. The README carries the user-facing side
+omp (oh-my-pi) is the third harness, tested against 19.6.1. The README carries the user-facing side
 (install paths, posture, every accepted ceiling, the opt-ins, the upgrade protocol); this section records
 why the target is built the way it is. Evidence paths below are relative to the omp package sources.
 
@@ -836,7 +837,7 @@ kill switch (`omp --no-extensions`), and a spike slice that ran before any code 
 Rejected:
 
 - An ecomono-owned `.mcp.json`: omp's dashboard writes `enabled` into the file a server came from, through
-  tmp + rename (`mcp/config-writer.ts:296-344`), so a Nix store link there becomes a real file and breaks the
+  tmp + rename (`mcp/config-writer.ts:273-324`), so a Nix store link there becomes a real file and breaks the
   next switch. `mcp.json` is a real file edited by a jq upsert of `command` and `args` only.
 - A valve on the in-process path deny (neither host has one), a hand-written secret list, a custom glob
   converter, an unconditional block of the `github` tool, and a partial compression variant (a third behaviour).
@@ -902,15 +903,16 @@ either way the call was refused, so only the refusal text changes. This is not a
   `file://`, `~` and `~x`, then `resolve`. An internal URL (`skill://`, `artifact://`, `xd://`, ...) returns
   `undefined`. The path gate keeps `ssh://` parts and matches their URL path as text, whatever the host. A bash
   call whose `cwd` is an internal URL is judged on the session cwd: omp runs it in its embedded shell, which reads
-  host files and runs external programs (`tools/bash.ts:1497-1518`, `internal-urls/url-filesystem.ts`), so
+  host files and runs external programs (`tools/bash.ts:2149-2166`, `internal-urls/url-filesystem.ts`), so
   failing open there would let a credential read skip the secret gate.
 - **Handlers**, in registration order:
   - `tool_call` on `bash`: in-process `rm -rf` literal check, then `secret-access-gate`, `check-diff-size` and
     `review-receipt-gate` concurrently; any deny blocks, an ask is confirmed in the TUI and blocks headless,
     except that a headless ask from `check-diff-size` alone is dropped (it is a nudge, and omp's headless mode
     includes subagents).
-  - `tool_call` on `github` with `op` `pr_create` or `pr_push`: synthesises `gh pr create` / `git push` and runs
-    the diff-size and receipt gates.
+  - `tool_call` on `github` with `op` `pr_create` or `pr_push`, and (omp 19) on `gitlab` with `op` `mr_create` or
+    `mr_push`: synthesises `gh pr create` / `git push` and runs the diff-size and receipt gates. Ungated, an open
+    owner decision: github `pr_update`, gitlab `mr_update`, `mr_note`, `mr_discussion_resolve`, `job_retry`.
   - `tool_call` on the path tools: the deny globs of `opencode/opencode.json`, selectors and lists peeled, archive
     members tested with `:` as `/`, a SQLite path cut after its `.db` wherever the selector has a `/`, each
     candidate also tested at its symlink target. The last matching key wins, as in OpenCode, and
@@ -968,11 +970,16 @@ either way the call was refused, so only the refusal text changes. This is not a
     through the same deny check, and a match withholds the whole result as an error, the way the read post-check
     does. A result is not filtered per file, because the text is not parsed. `ast_edit` writes nothing at the
     event: it runs as a dry run (`dryRun: true`), returns the diff as a preview and stages the apply, which runs
-    when the model writes a reason to `xd://resolve`. Withholding a preview hides the diff and leaves the apply
-    staged; the notice steers the model to `xd://reject`, which is advice, not a guard.
-  - `tool_result` on `write` to `xd://resolve` or `xd://reject`: the result that settles a staged preview carries
-    the source tool's own apply or reject result in `details.xdev.inner.sourceResultDetails` (for `ast_edit`, its
-    `files` and `fileReplacements`), which goes through the same deny check and is withheld like a search result.
+    when the model calls `resolve` with a reason (`xd://resolve` before omp 19.1.0). Withholding a preview hides the
+    diff and leaves the apply staged; the notice steers the model to `reject`, which is advice, not a guard.
+  - `tool_result` on `resolve` or `reject` (omp 19; a bash-hosted one arrives as the inner call's own event): the
+    result that settles a staged preview carries the source tool's own apply or reject result in
+    `details.sourceResultDetails` (for `ast_edit`, its `files`, `fileReplacements` and `parseErrors`; the applied diff
+    lines are in the text), which goes through the same deny check and is withheld like a search result. `ast_edit`
+    registers no reject handler, so only `resolve` carries a result for it; a custom tool's `reject` may.
+  - `tool_result` on `write` with `details.xdev` (omp 18: the settle result of `xd://resolve` / `xd://reject`, in
+    `details.xdev.inner.sourceResultDetails`): inert since omp 19.1.0 removed `xd://`, kept in place and checked the
+    same way; removing it is an owner decision.
   - **The deny is a read guard.** Its contract: no result channel (content, `details`, notices, the `details` omp
     persists in the session file) carries a denied file's bytes or its path text to the model. The withhold is
     itself a one-bit result, an accepted ceiling: whether a pathless or parent-rooted search is withheld tells the
@@ -981,10 +988,10 @@ either way the call was refused, so only the refusal text changes. This is not a
     A seance child loaded no extensions (`task/seance-policy.ts` at v18.16.0), so its `read`, `grep` and `glob`
     skipped the deny, an accepted ceiling until omp 18.20.3 removed the `seance` agent. Writes to a denied file the
     path gate cannot see are an accepted ceiling, in the class of `eval` and `debug`, which already read and write
-    anything: `ast_edit` + `xd://resolve`, `eval`, `debug`, and bash outside the secret gate's patterns. Refusing `xd://resolve` after a withheld preview was tried and cannot converge:
-    `ast_edit` runs as the `xd://ast_edit` device by default, so its `tool_call` fires nested, after a resolve in
-    the same message was already judged; `xd://resolve` has spellings (tab, LF, CR inside it) a text match misses;
-    and abort and `turn_start` ordering leave windows. omp's switches cover it instead: `astEdit.enabled: false`,
+    anything: `ast_edit` + `resolve`, `eval`, `debug`, and bash outside the secret gate's patterns. Refusing `xd://resolve` after a withheld preview was tried on omp 18 and cannot converge:
+    `ast_edit` ran as the `xd://ast_edit` device by default, so its `tool_call` fired nested, after a resolve in
+    the same message was already judged; `xd://resolve` had spellings (tab, LF, CR inside it) a text match misses;
+    and, on omp 19, `resolve` takes only a reason, so no `tool_call` says which staged preview it applies; and abort and `turn_start` ordering leave windows. omp's switches cover it instead: `astEdit.enabled: false`,
     `eval.py: false` and `eval.js: false`, `debug.enabled: false`, or `tools.restrictedFolders`, an approval prompt
     for any call at or below a listed folder (`tools/approval.ts` `restrictedFolderReason`), which blocks headless.
   - Both post-checks name the glob in their notice, never the file, so a notice carries no path the model did not
@@ -1076,7 +1083,7 @@ to hide them.
 | Search leak the post-check cannot see | A denied file's lines observed in a search result the post-check passed (its `details` lacked the path) | `tools.restrictedFolders`: an approval prompt for any call at or below a listed folder and for a recursive search rooted above one, in every approval mode, blocking headless (`tools/approval.ts` `restrictedFolderReason`); it does not filter inside the search |
 | `lsp` file argument | A leak observed | Add `lsp` `input.file` to the path gate, or `lsp.enabled: false` |
 | `debug` launch | A `launch` observed in a session | Run the bash scripts on `[program, ...args].join(' ')` |
-| Writes to denied files | A denied file written through `ast_edit` + `xd://resolve` in a session | `astEdit.enabled: false`, or `tools.restrictedFolders` |
+| Writes to denied files | A denied file written through `ast_edit` + `resolve` (`xd://resolve` on omp 18) in a session | `astEdit.enabled: false`, or `tools.restrictedFolders` |
 | `artifact://` read of a withheld result | One observed | Record N from the replaced content and deny `read artifact://N` |
 | Prompt capture of omp's own prompts | Synthetic prompts observed in the memory database | Capture from `message_start` and keep `role === "user" && !synthetic && attribution !== "agent"` (needs `message_start` in `fake-pi.ts`) |
 | omp-only machines | Requested | Repoint prose from `~/.claude/skills` to `~/.agents/skills` |
@@ -1087,7 +1094,7 @@ to hide them.
 
 ### Version coupling
 
-The extension relies on these omp 18.22.0 surfaces. The tested version is `OMP_TESTED` in
+The extension relies on these omp 19.6.1 surfaces. The tested version is `OMP_TESTED` in
 `omp/extensions/ecomono/index.ts`, the one source the smoke and fake-pi read; on any other omp the first main prompt
 of a process warns once (`pi.pi.VERSION`) and blocks nothing, so an upgrade made outside the protocol is not silent.
 A change to one of the surfaces is caught by one of three nets, in this order of strength:
@@ -1106,10 +1113,11 @@ A change to one of the surfaces is caught by one of three nets, in this order of
   `pi.pi.VERSION` that is not a string, and a task `steps` that is not an array of strings (the gates read it all the same).
 - **The mirror table** below, re-diffed on every upgrade.
 
-Not covered by the smoke, and so resting on the fake-pi tests (events built by hand to the 18.22.0 shape) and the
+Not covered by the smoke, and so resting on the fake-pi tests (events built by hand to the 19.6.1 shape) and the
 mirror table: the read post-check (`details.{suffixResolution,displayReadTargets,resolvedPath,isDirectory}`), the
 search post-check (`details.{files,fileMatches,binaryMatches,fileReplacements,hits,lexicalFallback,parseErrors}`)
-and the `details` it replaces, the resolve result withhold (`write` `details.xdev.inner.sourceResultDetails`), the
+and the `details` it replaces, the resolve/reject result withhold (`details.sourceResultDetails`; `write`
+`details.xdev.inner.sourceResultDetails` on omp 18), the
 `sourceSession` deny, edit and `ast_edit` inputs, prompt capture, the compaction style and the `ui.confirm` flow. The
 upgrade protocol in the README starts here. Ranges are relative to the omp, pi-tui and pi-utils package sources and
 to the tagged pi-edit repository; the `ecomono:` comments in `omp/extensions/ecomono/index.ts` cite them at the code
@@ -1119,18 +1127,18 @@ Mirrored code, re-diffed on every omp upgrade:
 
 | Mirror | Source range |
 |---|---|
-| `normalizePathLikeInput`, `stripOuterDoubleQuotes`, `normalizePathSeparators`, `expandPath`, `resolveToCwd` | omp `tools/path-utils.ts:75-123,323-325,337-343,540-542,570-577`; pi-utils `path.ts:60-70` (`expandTilde`) |
-| Selector peel (`splitPathAndSel`, `foldListColons`) | pi-tui `tools/read.ts:136-208` |
-| `ssh://` path rule | omp `internal-urls/ssh-protocol.ts:68-98` |
-| Search-root splitter `/[;,\s]+/` | omp `tools/search-approval-targets.ts:23` |
-| `extractFileMentions` (task `@path` mentions) | omp `utils/file-mentions.ts:33-55,178-196` |
-| Task items carry no file field, so the mentions in `task` and `steps` are the only task paths to deny. omp 18.19.0 removed `taskFile` (setting `task.file`) and 18.20.3 removed `sourceSession` with the bundled `seance` agent (an omp session id, or a path, one with `/` or `\` or ending in `.jsonl`, forked into the child; `task/seance.ts:110-132` at v18.16.0); the extension still denies a `sourceSession` given as a path, a check that is inert on the tested omp. The schema omp runs, `createTaskSchema`, declares `task` or `steps: "string[]"` and no file field, and deletes unknown keys (`"+": "delete"`); `keepItemModelKey` keeps only the `model` key on batch items. `validateTaskInput` accepts only a non-empty array of non-empty strings as `steps`, and not `task` with it | omp `task/types.ts:48-63,152-240`, `task/index.ts:263-285` |
-| `repairDoubleEncodedJsonString` (`repairedTask`, the double-encoded `task` and `context`) | pi-tui `tools/task-repair-args.ts`, called from omp `task/index.ts:448` |
-| Edit header grammar (`[PATH#TAG]`, `¶`, `*** ... File:`, `*** Move to:`, `MV`, sloppy `*** Edit File`) | omp `extensibility/tool-event-input.ts:35-90`; pi-edit `modes/hashline/input.rs`, `tokenizer.rs`, `modes/sloppy/parse.rs:48` |
-| SQLite path end (`SQLITE_PATH_PATTERN`, `parseSqlitePathCandidates`) | omp `tools/sqlite-reader.ts:63,547-570` |
+| `normalizePathLikeInput`, `stripOuterDoubleQuotes`, `normalizePathSeparators`, `expandPath`, `resolveToCwd` | omp `tools/path-utils.ts:82-134,336-337,350-355,553-554,615-622`; pi-utils `path.ts:60-70` (`expandTilde`) |
+| Selector peel (`splitPathAndSel`, `foldListColons`, `hoistChunkRaw`) | omp `tools/details/read.ts` (`foldListColons` at :120); pi-tui `tools/read.ts:136-208` before omp 19 |
+| `ssh://` path rule | omp `internal-urls/ssh-protocol.ts:80-103` |
+| Search-root splitter `/[;,\s]+/` | omp `tools/search-approval-targets.ts:12` |
+| `extractFileMentions` (task `@path` mentions) | omp `utils/file-mentions.ts:32-54,169-188` |
+| Task items carry no file field, so the mentions in `task` and `steps` are the only task paths to deny. omp 18.19.0 removed `taskFile` (setting `task.file`) and 18.20.3 removed `sourceSession` with the bundled `seance` agent (an omp session id, or a path, one with `/` or `\` or ending in `.jsonl`, forked into the child; `task/seance.ts:110-132` at v18.16.0); the extension still denies a `sourceSession` given as a path, a check that is inert on the tested omp. The schema omp runs, `createTaskSchema`, declares `task` or `steps: "string[]"` and no file field, and deletes unknown keys (`"+": "delete"`); `keepItemModelKey` keeps only the `model` key on batch items. `validateTaskInput` accepts only a non-empty array of non-empty strings as `steps`, and not `task` with it | omp `task/types.ts:44-55,147-233`, `task/index.ts:319-340` |
+| `repairDoubleEncodedJsonString` (`repairedTask`, the double-encoded `task` and `context`) | omp `task/repair-args.ts` (pi-tui `tools/task-repair-args.ts` before omp 19), called from `task/index.ts:507`; since omp 19 it also promotes a JSON-string `tasks` to an array, which `tasksArray` mirrors |
+| Edit header grammar (`[PATH#TAG]`, `¶`, `*** ... File:`, `*** Move to:`, `MV`, sloppy `@@:open <path>`; `*** Edit File` is display-only history on omp 19) | omp `extensibility/tool-event-input.ts:38-106`; omp 19 `crates/edit/src/modes/hashline/input.rs` (the regexes became scanners), `tokenizer.rs` (identical to v18.22.0), `modes/sloppy/parse.rs` `header`, `file_path`; not mirrored: `edit.mode: magic`, `edit/magic-sections.ts` PATH_HEADER |
+| SQLite path end (`SQLITE_PATH_PATTERN`, `parseSqlitePathCandidates`, and from omp 19 the header-sniffed `parseSqliteSelectorBoundaryCandidates`) | omp `tools/sqlite-reader.ts:12,304-331`, `tools/read-sqlite.ts:65` |
 | Agent frontmatter (`parseFrontmatter` on Bun.YAML, `tools:` through `parseArrayOrCSV`) | pi-utils `frontmatter.ts`; omp `discovery/helpers.ts` `parseArrayOrCSV`, `parseAgentFields` |
 | Symlink resolution through a missing tail (`resolveEquivalentPath`) | pi-utils `dirs.ts` |
-| Handler budget `EXTENSION_HANDLER_TIMEOUT_MS = 30_000`, which the gate timeout (`GATE_TIMEOUT_MS`, 20 s) must stay under | omp `extensibility/extensions/runner.ts:149` |
+| Handler budget `EXTENSION_HANDLER_TIMEOUT_MS = 30_000`, which the gate timeout (`GATE_TIMEOUT_MS`, 20 s) must stay under | omp `extensibility/extensions/runner.ts:171` |
 
 Surfaces relied on:
 
@@ -1142,20 +1150,67 @@ Surfaces relied on:
   `session.compacting` (`{context}`), `before_agent_start` (`reason`), `session_start`, `session_shutdown`.
 - `ctx` and `pi`: `agent.{kind,id,name}`, `hasUI`, `mode`, `model.{provider,id}`, `ui.{confirm,notify,setWidget}`,
   `setInterval`, `sessionManager.getSessionId()`; `pi.exec`, `pi.logger`, `pi.pi.VERSION` (a lazy SDK getter in
-  18.22.0, read on a prompt rather than at startup).
-- Tool inputs: `bash.{command,cwd}`, `read.path` (selectors, `;` lists, `file://`), `grep`/`glob`/`find`/`write`/
+  19.6.1, read on a prompt rather than at startup).
+- Tool inputs: `bash.command` (`cwd` is gone since omp 19.3.0; the extension still reads it, inertly), `gitlab.op`, `read.path` (selectors, `;` lists, `file://`), `grep`/`glob`/`find`/`write`/
   `ast_grep.path`, `edit.{path,paths,input}`, `ast_edit.paths`, `github.op`,
   `task.{context,agent,task,steps,tasks[]}`; read
   `details.{suffixResolution,displayReadTargets,resolvedPath,isDirectory}`; search `details.{files,fileMatches,binaryMatches,hits,lexicalFallback}`,
-  `ast_edit` `details.{files,fileReplacements}` and `ast_grep` / `ast_edit` `details.parseErrors`; the `xd://resolve` / `xd://reject` write result
-  `details.xdev.{tool,inner.sourceResultDetails}`.
+  `ast_edit` `details.{files,fileReplacements}` and `ast_grep` / `ast_edit` `details.parseErrors`; the `resolve` / `reject` result `details.sourceResultDetails`
+  (omp 19; `details.xdev.{tool,inner.sourceResultDetails}` of the `xd://resolve` / `xd://reject` write result on omp 18).
 - Output notices, MCP tool naming `mcp__ecomono_memory_<tool>`, MCP file discovery and the dashboard writer,
   `RULES.md`/`PERSONALITY.md`/agents/commands discovery, skills from `~/.agents/skills`, Handlebars command
   rendering, role aliases `@smol`/`@task`/`@slow`, `model.toolCallLoopGuard`, `shellMinimizer.enabled`, the
   `debug.enabled` / `eval.py` / `eval.js` / `lsp.enabled` / `astEdit.enabled` defaults behind the
   accepted ceilings, `tools.restrictedFolders`, `bash.patterns`.
 
-Last re-diff, omp tag v18.16.0 (rev 650f3a1) to tag v18.22.0 (rev 3e8cff3, github can1357/oh-my-pi), over the omp,
+Last re-diff, omp tag v18.22.0 to tag v19.6.1 (rev 5ab17fa, github can1357/oh-my-pi), over the omp package sources and
+the edit crate, so the tested version moves from 18.22.0 to 19.6.1. The extension API (the seven events, `pi.exec`,
+`pi.logger`, `pi.pi.VERSION`, the `ctx` fields) is unchanged except `ctx.ui.setWidget`, whose factory now takes
+`(ui, theme)` and returns a `render(width)` object; the banner's `{render, invalidate}` object still qualifies by duck
+typing. Changed upstream, and handled here:
+
+- A built-in `gitlab` tool: `mr_create` publishes a merge request and `mr_push` pushes commits. Both go through the
+  diff-size and receipt gates as the github tool's `pr_create` / `pr_push` do (same two synthetic commands). Ungated,
+  left to the owner: github `pr_update`, gitlab `mr_update`, `mr_note`, `mr_discussion_resolve`, `job_retry`.
+- `resolve` and `reject` are tools (they were `write`s to `xd://resolve` and `xd://reject`); the settled preview's
+  `details.sourceResultDetails` carries the source tool's files and diff lines, so both are post-checked like a search
+  result. Only `resolve` carries them for `ast_edit` (it registers no reject handler).
+- `edit.mode` defaults to `sloppy`, whose file header is `@@:open <path>` (the `*** Edit File:` form is display-only
+  history), and the event normalizer reads no path from it: `editTargets` now reads it, with the JSON-string decode. New
+  `edit.mode: magic` names files as `# path` lines, not mirrored (a ceiling, see the comment at `editTargets`). The edit
+  crate was renamed `pi-edit` to `edit`, its header regexes became scanners, and its tokenizer is byte-identical.
+- The task tool promotes a `tasks` string that holds a JSON array to the array after the `tool_call` event
+  (`task/repair-args.ts` `parseStringTasks`), so the items of such a call reached a child unjudged and unscanned for
+  `@` mentions; `tasksArray` mirrors it. `repairTaskParams` moved from pi-tui to omp, otherwise unchanged.
+- Path mirrors re-read: `splitPathAndSel` is unchanged but for `hoistChunkRaw` (`a:1-3:raw,9:raw`), which the
+  first-`:` cut already covers; `parseSqlitePathCandidates` is the same pattern, and omp 19 adds
+  `parseSqliteSelectorBoundaryCandidates` (a SQLite file with any name, recognised by its header, ends at every `:` or
+  `?`), which the old cut missed when the selector held a `/`. `pathParts` now also cuts the raw text at each `:` and `?`
+  before resolving, which also closes `agent.db:t:a/../b` (a `..` in the key collapsed into the path; present since omp
+  18). `ast-grep.ts` still sets `details.fileMatches` from every file of the result (now at `:316`, was `:385`);
+  `extractFileMentions` differs only in skipping an `@s:` namespace mention, which the extension still checks.
+- Notices: the bash result's trailing lines are now bracketed (`[took 1.23s]`, `[exit code N]`, `[timed out after Ns]`,
+  `[shell busy; state not kept]`, ...), the spill link is `local://N.log`, and the minimizer adds two footer lines;
+  `OMP_NOTICE` follows, and the omp 18 strings (`Wall time:`, `Command exited with code`, the two fork-shell lines,
+  `artifact://`) are gone from it.
+- A print run (`omp -p`) and every subagent get no personality block (`sdk.ts:5062`), so `PERSONALITY.md` reaches an
+  interactive main session only; the smoke checks the link and the heading instead of the prompt.
+
+Inert on omp 19, kept in place because removing a check is the owner's decision (each has a comment): the `write` +
+`details.xdev` settle post-check (`xd://` is gone since 19.1.0), the read of bash `input.cwd` (the parameter is gone
+since 19.3.0) and the `sourceSession` deny (inert since 18.20.3).
+
+Recorded, no behaviour change: (a) `Image` and `TERMINAL` no longer exist in `@oh-my-pi/pi-tui`, so `banner.ts`'s picture
+path never runs and the ASCII art always draws. (b) omp now minimizes bash output natively (`shellMinimizer.enabled`, on
+by default) inside the executor, before our `tool_result` handler runs, so compression sees already-shortened text and a
+long one is compressed twice. (c) A leading `cd X && ...` in a bash command is hoisted into the working directory
+(`tools/bash.ts:2032-2051`), while the delivery gates judge the session directory: `check-diff-size.sh:19` and
+`review-receipt-gate.sh:232-238` run `git rev-parse` in the directory the extension hands them, and neither parses `cd`
+or `git -C`, so a delivery issued as `cd other-repo && <push>` is recognised as one but judged against the session
+repository (its review mode, its receipt, its diff). Not changed here.
+The line citations of the earlier re-diff records below are the v18.22.0 positions they described.
+
+Previous re-diff, omp tag v18.16.0 (rev 650f3a1) to tag v18.22.0 (rev 3e8cff3, github can1357/oh-my-pi), over the omp,
 pi-tui, pi-utils and pi-catalog package sources plus the pi-edit grammar files, so the tested version moves from 18.16.0
 to 18.22.0. The cited extension API code (the handler budget, the `details` fallback, the spawn event, the lazy
 `pi.pi` getter) and the pi-edit header grammar moved without a content change. Changed, and handled here:
