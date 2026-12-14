@@ -19533,6 +19533,7 @@ function getDb() {
   sideIdent = ["", ""];
   d.run("PRAGMA busy_timeout = 5000");
   d.run("PRAGMA journal_mode=WAL");
+  d.run("PRAGMA journal_size_limit = 67108864");
   d.run("PRAGMA foreign_keys=ON");
   initSchema(d);
   migrateFromEngram(d);
@@ -20314,9 +20315,9 @@ var rawRegistry = [
   },
   {
     name: "mem_timeline",
-    description: "Chronological list of recent observations (id, title, type, date).",
+    description: 'Chronological list of recent observations (id, title, type, date) \u2014 defaults to the current project, pass project to scope elsewhere or "*" for all projects.',
     args: { project: string2().optional(), limit: number2().optional() },
-    handler: (a) => ({ observations: timeline(a.project ? proj(a.project) : undefined, a.limit) })
+    handler: (a) => ({ observations: timeline(guard(a.project), a.limit) })
   },
   {
     name: "mem_pin",
