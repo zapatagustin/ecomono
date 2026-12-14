@@ -108,6 +108,7 @@ await holder.stderr.getReader().read() // wait for "locked"
 const { getDb, closeDb } = await import("./db")
 const d = getDb()
 assert((d.query("PRAGMA journal_mode").get() as any).journal_mode === "wal", "getDb() waits out a contended cold start and still reaches WAL")
+assert((d.query("PRAGMA journal_size_limit").get() as any).journal_size_limit === 67108864, "getDb() caps the WAL file at 64 MiB (journal_size_limit)")
 await holder.exited
 
 // widened to 3 columns
