@@ -171,10 +171,13 @@ const HEADER_TAG = /#[^\s#./\\:[\]]{0,16}(?=\s*(?:\]|$))/g
  *   crates/edit/src/modes/sloppy/parse.rs header, file_path): a path that starts with `"` is a JSON string, so its
  *   decode is a target too. The `*** Edit File:` form above is display-only history there and stays denied only as an
  *   over-match.
- * ecomono: not mirrored, a ceiling: `edit.mode: magic` (omp 19, off by default) names its files as `# path` lines of
- * a Markdown payload (omp: edit/magic-sections.ts PATH_HEADER). Every `# ` comment line of any edited file would meet
- * the deny globs if read as a header, so it is left out. Upgrade path: parse it only when the session's edit.mode is
- * known to be magic, if omp ever exposes the setting to extensions.
+ * - `# path`, the magic mode's file header (`edit.mode: magic`, omp 19, off by default; omp: edit/magic-sections.ts
+ *   PATH_HEADER `^# +(\S.*?)\s*$`), outside fenced code blocks (FENCE `^\s*```` toggles). The fence only gates this
+ *   form: another header after a fence line in a body is still read.
+ * ecomono: over-matches, accepted. The edit mode is not known to extensions, so in the default sloppy mode a `# `
+ * column-0 `# ` line of the text false-blocks the edit when ANY whitespace-separated word of it matches a deny glob,
+ * not only a line that is a path (a Markdown heading, or a script comment such as `# load .env`). Upgrade path: parse
+ * it only when the session's edit.mode is known to be magic, if omp ever exposes it.
  * The tag, the header keyword, brackets, `¶` and quotes become spaces; deny() then also splits on whitespace, so a
  * quoted path with a space is tested whole and in parts.
  */
@@ -182,8 +185,14 @@ function editTargets(input: any): string[] {
   const out: string[] = []
   for (const text of [input.input, input._input]) {
     if (typeof text !== "string") continue
+    let fenced = false
     for (const raw of text.split("\n")) {
       const line = raw.trim()
+      if (/^\s*```/.test(raw)) fenced = !fenced
+      else if (!fenced) {
+        const magic = /^# +(\S.*)$/.exec(raw.trimEnd())?.[1] // upstream's lazy `.*?\s*$` is quadratic in JS, this is the same match
+        if (magic !== undefined) out.push(magic)
+      }
       const open = /^@@:open\s+(\S.*)$/.exec(line)?.[1]
       if (open !== undefined) {
         out.push(open.replace(/[[\]¶"']/g, " "))
@@ -468,6 +477,270 @@ const withheldDetails = (d: unknown): Record<string, number | boolean> =>
       ([, v]) => typeof v === "number" || typeof v === "boolean",
     ),
   )
+
+// Tool commands inside a bash line. With `tools.commands` on (the default) omp's native shell dispatches `resolve`
+// and `reject` as simple commands (omp: exec/tool-command-host.ts createToolCommandHandler, specialToolCommands in
+// tools/resolve.ts); the host sees only a name and argv after the shell expanded the line, so any simple command word
+// of the line can be one, however it was reached (after `;`, `&&`, `|`, a newline, a subshell, an assignment prefix,
+// a wrapper, quoted). `propose` and `report_issue` come from the same set but return a plan verdict and an issue
+// receipt, never file content, so they are not gated.
+// A foreground bash call moves to a background job after 60 s (async/auto-background.ts FOREGROUND_WINDOW_MS) and
+// its final text then arrives as an `async-result` message that passes no tool_result hook, so a line that does
+// anything besides one invocation can deliver the applied diff unchecked. The call is therefore denied unless the
+// invocation is the whole line (a leading `cd <dir> &&`, which omp hoists, is allowed).
+// Denied ("mixed"): a command word, after assignments and wrappers, that is resolve/reject (quotes removed) in a line
+// that is not one invocation; one built by expansion (`$a$b`, `$(...)`, a backtick, `re{solve,}`, `$'..'`); and an
+// `eval` / `sh -c` string or `alias NAME=VALUE` value that is itself staged or expansion-built. A function body is
+// scanned as part of the line, so defining one around resolve is denied. The word resolve/reject elsewhere (an
+// argument, a commit message, a heredoc) is not an invocation; only an unquoted `\r`, which upstream's
+// isToolCommandLine rejects and this lexer treats as a separator, makes a line that mentions one mixed.
+// ecomono: lexical mirror, not omp's shell. Ceiling: a command name read at run time from a file or the
+// environment of an earlier call (`eval "$(cat f)"` is denied, `source f` and `. f` are not read), a glob or PATH
+// trick that resolves to the tool command, an expansion in the body of an unquoted heredoc beyond `$(...)` and
+// backticks. Upgrade path: none short of omp exposing its shell parser to extensions.
+const STAGED_COMMANDS = new Set(["resolve", "reject"])
+const WRAPPERS = new Set(["env", "command", "exec", "nohup", "time", "builtin", "xargs", "sudo", "nice", "timeout"])
+const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "coproc"])
+const WRAPPER_FLAGS_WITH_ARG: Record<string, string[]> = {
+  env: ["-u", "-C", "-S"], timeout: ["-k", "-s"], nice: ["-n"], sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"],
+  xargs: ["-I", "-n", "-P", "-d", "-L", "-E", "-s", "-a"],
+}
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"])
+interface Word { t: string; dyn: boolean }
+interface Heredoc { delim: string; dash: boolean; quoted: boolean }
+
+/** The index of the `)` closing the `(` at `open`, skipping quotes and heredoc bodies; -1 when none. */
+function matchParen(s: string, open: number): number {
+  const pending: Heredoc[] = []
+  let depth = 0
+  for (let i = open; i < s.length; i++) {
+    const c = s[i]
+    if (c === "\\") i++
+    else if (c === "'") {
+      const j = s.indexOf("'", i + 1)
+      if (j < 0) return -1
+      i = j
+    } else if (c === '"') {
+      for (i++; i < s.length && s[i] !== '"'; i++) if (s[i] === "\\") i++
+    } else if (c === "(") depth++
+    else if (c === ")") { if (--depth === 0) return i }
+    else if (c === "<" && s.startsWith("<<", i) && s[i + 2] !== "<") {
+      const h = heredocHead(s, i)
+      pending.push(h.h)
+      i = h.end
+    } else if (c === "\n" && pending.length) i = skipHeredocs(s, i + 1, pending) - 1
+  }
+  return -1
+}
+/** The heredoc opened by the `<<` at `i`, and the index of its last character. */
+function heredocHead(s: string, i: number): { h: Heredoc; end: number } {
+  let j = i + 2
+  const dash = s[j] === "-"
+  if (dash) j++
+  while (s[j] === " " || s[j] === "\t") j++
+  const start = j
+  while (j < s.length && !/[\s;&|()<>]/.test(s[j])) j++
+  const raw = s.slice(start, j)
+  return { h: { delim: raw.replace(/['"\\]/g, ""), dash, quoted: /['"\\]/.test(raw) }, end: j - 1 }
+}
+/** Skips the bodies of the pending heredocs from `from` (just after a newline); the index after the last one. */
+function skipHeredocs(s: string, from: number, pending: Heredoc[], onBody?: (body: string, h: Heredoc) => void): number {
+  let p = from
+  for (const h of pending) {
+    let body = ""
+    while (p < s.length) {
+      let e = s.indexOf("\n", p)
+      if (e < 0) e = s.length
+      const line = s.slice(p, e)
+      p = Math.min(e + 1, s.length)
+      if ((h.dash ? line.replace(/^\t+/, "") : line) === h.delim) break
+      body += line + "\n"
+    }
+    onBody?.(body, h)
+  }
+  pending.length = 0
+  return p
+}
+/** The index of the command word of a simple command, after assignments, keywords and wrappers; -1 when none. */
+function commandWordIndex(w: Word[]): number {
+  let i = 0
+  for (;;) {
+    while (i < w.length && /^\w+=/.test(w[i].t)) i++
+    if (i >= w.length) return -1
+    if (KEYWORDS.has(w[i].t)) { i++; continue }
+    const name = w[i].t.split("/").pop() ?? ""
+    if (!WRAPPERS.has(name)) return i
+    const takes = WRAPPER_FLAGS_WITH_ARG[name] ?? []
+    i++
+    for (; i < w.length && w[i].t.startsWith("-") && w[i].t !== "-"; i++) if (takes.includes(w[i].t)) i++
+    if (name === "timeout") i++
+  }
+}
+/** "none": the line does not invoke resolve/reject; "lone": it is exactly one invocation; "mixed": it invokes one among other things, or builds a command word by expansion. */
+function stagedInvocation(raw: string, depth = 0): "none" | "lone" | "mixed" {
+  if (depth > 8) return "mixed"
+  const command = raw.trim()
+  const cmds: Word[][] = [[]]
+  const stack: Word[][] = []
+  const seps: string[] = []
+  const pending: Heredoc[] = []
+  let word = ""
+  let has = false
+  let wdyn = false
+  let plain = true // no redirection, grouping, comment, expansion or substitution
+  let nested = false // an inner text (substitution, eval, sh -c, alias, heredoc) that is not "none"
+  let cr = false // a carriage return outside quotes
+  let bt = false
+  const inner = (text: string) => {
+    if (stagedInvocation(text, depth + 1) !== "none") nested = true
+  }
+  const endWord = () => {
+    if (has) cmds[cmds.length - 1].push({ t: word, dyn: wdyn })
+    word = ""
+    has = false
+    wdyn = false
+  }
+  const open = () => {
+    endWord()
+    plain = false
+    stack.push(cmds[cmds.length - 1])
+    cmds.push([])
+  }
+  const close = () => {
+    endWord()
+    plain = false
+    cmds.push([...(stack.pop() ?? [])])
+  }
+  // A brace expansion, `{a,b}` or `{1..3}`, starting at `i`: the index of its `}`, else -1.
+  const braceEnd = (i: number) => {
+    const j = command.indexOf("}", i)
+    return j > i + 1 && !/\s/.test(command.slice(i + 1, j)) && /,|\.\./.test(command.slice(i + 1, j)) ? j : -1
+  }
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]
+    if (c === "'") {
+      has = true
+      const j = command.indexOf("'", i + 1)
+      word += command.slice(i + 1, j < 0 ? undefined : j)
+      if (j < 0) break
+      i = j
+    } else if (c === '"') {
+      has = true
+      for (i++; i < command.length && command[i] !== '"'; i++) {
+        const d = command[i]
+        if (d === "\\" && i + 1 < command.length) i++
+        else if (d === "$" || d === "`") {
+          plain = false
+          wdyn = true
+          const from = d === "`" ? i + 1 : command[i + 1] === "(" ? i + 2 : -1
+          if (from >= 0) {
+            const end = d === "`" ? command.indexOf("`", from) : matchParen(command, i + 1)
+            // An unterminated substitution is read to the end of the line, which can only over-match.
+            inner(command.slice(from, end < 0 ? undefined : end))
+            if (end >= 0) { word += command.slice(i, end); i = end; continue }
+          }
+        }
+        word += command[i]
+      }
+    } else if (c === "\\") {
+      if (command[i + 1] === "\n") i++
+      else {
+        has = true
+        word += command[++i] ?? ""
+      }
+    } else if (c === " " || c === "\t" || c === "\r") {
+      if (c === "\r") cr = true
+      endWord()
+    } else if (c === ";" || c === "&" || c === "|" || c === "\n") {
+      endWord()
+      let j = i
+      while (j + 1 < command.length && ";&|".includes(command[j + 1]) && c !== "\n") j++
+      seps.push(command.slice(i, j + 1))
+      i = j
+      cmds.push([])
+      if (c === "\n" && pending.length) {
+        i = skipHeredocs(command, i + 1, pending, (body, h) => {
+          if (!h.quoted && /\$\(|`/.test(body)) inner(body.replace(/\n/g, ";"))
+        }) - 1
+      }
+    } else if (c === "#" && !has) {
+      endWord()
+      plain = false
+      while (i + 1 < command.length && command[i + 1] !== "\n") i++
+    } else if (c === "`") {
+      if (bt) close()
+      else {
+        has = true
+        wdyn = true
+        word += c
+        open()
+      }
+      bt = !bt
+    } else if (c === "(") open()
+    else if (c === ")") close()
+    else if (c === "{") {
+      const j = braceEnd(i)
+      if (j >= 0) {
+        has = true
+        wdyn = true
+        word += command.slice(i, j + 1)
+        i = j
+      } else if (has) word += c
+      else {
+        endWord()
+        plain = false
+        cmds.push([])
+      }
+    } else if (c === "<" && command.startsWith("<<", i) && command[i + 2] !== "<") {
+      endWord()
+      plain = false
+      const h = heredocHead(command, i)
+      pending.push(h.h)
+      i = h.end
+    } else if ("}<>".includes(c)) {
+      endWord()
+      plain = false
+    } else {
+      if (c === "$") {
+        plain = false
+        wdyn = true
+        if (command[i + 1] === "{") {
+          const j = command.indexOf("}", i)
+          if (j > 0) { has = true; word += command.slice(i, j + 1); i = j; continue }
+        }
+      }
+      has = true
+      word += c
+    }
+  }
+  endWord()
+  const lines = cmds.filter((w) => w.length > 0)
+  let staged = false
+  let dyn = false
+  for (const w of lines) {
+    const k = commandWordIndex(w)
+    if (k < 0) continue
+    const name = w[k].t.split("/").pop() ?? ""
+    const args = w.slice(k + 1)
+    if (w[k].dyn) dyn = true
+    if (STAGED_COMMANDS.has(name)) staged = true
+    // The string argument of eval, `sh -c` and an alias value is another command line; an expansion in it is unknown.
+    const script = (text: string, expanded: boolean) => (expanded ? (nested = true) : inner(text))
+    if (name === "eval") script(args.map((a) => a.t).join(" "), args.some((a) => a.dyn))
+    else if (SHELLS.has(name)) {
+      const c = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a.t))
+      if (c >= 0 && args[c + 1]) script(args[c + 1].t, args[c + 1].dyn)
+    } else if (name === "alias") for (const a of args) if (/^[^=]+=/.test(a.t)) script(a.t.slice(a.t.indexOf("=") + 1), a.dyn)
+  }
+  const mention = lines.some((w) => w.some((x) => STAGED_COMMANDS.has(x.t))) ||
+    /(^|[^\w./-])(resolve|reject)(?![\w./-])/.test(command)
+  if (!staged && !dyn && !nested && !(cr && mention)) return "none"
+  const bare = plain && !dyn && !nested && !cr && lines.length > 0
+  if (bare && lines.length === 1 && seps.length === 0 && /^(resolve|reject)$/.test(lines[0][0].t)) return "lone"
+  if (bare && lines.length === 2 && seps.length === 1 && seps[0] === "&&" && lines[0].length === 2 && lines[0][0].t === "cd" &&
+    /^(resolve|reject)$/.test(lines[1][0].t)) return "lone"
+  return "mixed"
+}
 
 /** The result a post-check returns in place of a withheld one: the notice alone, `details` cut, an error. */
 const withheld = (text: string, details: unknown) => ({
@@ -873,6 +1146,13 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
     const bashCall = (input: any, ctx: any) => {
       if (typeof input.command !== "string") return undefined
       const command: string = input.command
+      if (stagedInvocation(command) === "mixed") {
+        return {
+          block: true,
+          reason:
+            "ecomono: run `resolve` or `reject` as its own bash call, with nothing else in the line (no `;`, `&&`, `||`, `|`, `&`, newline, subshell or wrapper). In a combined line the applied diff cannot be checked against opencode/opencode.json.",
+        }
+      }
       const denied = literals()
       if (denied.length > 0) {
         for (const segment of command.split(/\|\||&&|[;|&\n]/).map(normalize)) {
@@ -1101,8 +1381,43 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
             d,
           )
         }
-        // A settled preview: from omp 19 `resolve` and `reject` are tools (omp: tools/resolve.ts queueResolveHandler),
-        // and a bash-hosted one reaches here as the inner call's own event. The result carries the source tool's apply
+        // A settled preview hosted by bash: with `tools.commands` on (the default), `resolve` and `reject` also run as
+        // shell commands through omp's tool-command host (omp: exec/tool-command-host.ts, specialToolCommands), raw
+        // tools with no extension wrapper, so NO inner tool_call or tool_result event fires for them. The apply diff
+        // reaches the bash output text, and the tool's details sit in details.toolCommands[].inner (omp:
+        // tools/tool-commands.ts dispatchToolCommand). Same check as the direct branch below, per settle dispatch.
+        if (event?.toolName === "bash") {
+          // No details.toolCommands (a cancelled run or a missing exit status throws a bare ToolError, a run that went
+          // to the background returns its start result): nothing to check, and the text may carry the applied diff.
+          // A background start result (`details.async`, omp: tools/bash.ts) and a dispatch with no `inner` object are
+          // unchecked too: the text may carry the applied diff.
+          const staged = stagedInvocation(String(event.input?.command ?? "")) !== "none"
+          const list = event.details?.toolCommands
+          if (
+            staged &&
+            (event.details?.async != null ||
+              !Array.isArray(list) ||
+              list.length === 0 ||
+              !list.every((d: any) => typeof d?.inner === "object" && d.inner !== null))
+          ) {
+            return withheld(
+              "ecomono: bash ran resolve or reject and its result carries no toolCommands details to check against opencode/opencode.json; result withheld. Its staged edits may already be written.",
+              event.details,
+            )
+          }
+          const dispatches: any[] = Array.isArray(event.details?.toolCommands) ? event.details.toolCommands : []
+          for (const dispatch of dispatches) {
+            if (dispatch?.tool !== "resolve" && dispatch?.tool !== "reject") continue
+            const hit = deny(ctx, listedPaths(dispatch.inner?.sourceResultDetails))
+            if (!hit) continue
+            return withheld(
+              `ecomono: ${dispatch.tool} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Its staged edits may already be written to that file.`,
+              event.details,
+            )
+          }
+        }
+        // A settled preview: from omp 19 `resolve` and `reject` are tools (omp: tools/resolve.ts queueResolveHandler).
+        // Called directly they fire this event; bash-hosted ones are the bash branch above. The result carries the source tool's apply
         // or reject result in details.sourceResultDetails (for ast_edit, its `files`, `fileReplacements` and
         // `parseErrors`; its text holds the applied diff lines), which goes through the same deny check as a search
         // result; a match withholds it. ast_edit registers no reject handler, so only a custom tool's `reject` can

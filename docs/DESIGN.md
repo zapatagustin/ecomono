@@ -928,7 +928,7 @@ either way the call was refused, so only the refusal text changes. This is not a
     wins (`packages/core/src/util/wildcard.ts`, `permission` `evaluate`), so `*.env.example` there would also
     lift `**/secrets/**` and `**/.ssh/**`. OpenCode therefore denies the templates; `test_paths.ts` evaluates the
     keys with OpenCode's semantics and pins both hosts' verdicts. `edit` adds the targets named in its text input
-    (hashline, apply_patch and sloppy `*** Edit File:` headers, `MV`, patch-mode `rename`), because omp's event
+    (hashline, apply_patch and sloppy `*** Edit File:` headers, `MV`, magic-mode `# path`, patch-mode `rename`), because omp's event
     normalizer derives `path` from hashline headers only when the call has none. The globs include `**/agent.db` and
     `**/agent.db-*`: omp keeps every provider credential in plaintext in `<agentDir>/agent.db` (table
     `auth_credentials`, plus its `-wal`, `-shm` and `-journal`), and the agent dir moves (`~/.omp/agent`,
@@ -972,11 +972,38 @@ either way the call was refused, so only the refusal text changes. This is not a
     event: it runs as a dry run (`dryRun: true`), returns the diff as a preview and stages the apply, which runs
     when the model calls `resolve` with a reason (`xd://resolve` before omp 19.1.0). Withholding a preview hides the
     diff and leaves the apply staged; the notice steers the model to `reject`, which is advice, not a guard.
-  - `tool_result` on `resolve` or `reject` (omp 19; a bash-hosted one arrives as the inner call's own event): the
+  - `tool_result` on `resolve` or `reject` (omp 19; called directly): the
     result that settles a staged preview carries the source tool's own apply or reject result in
     `details.sourceResultDetails` (for `ast_edit`, its `files`, `fileReplacements` and `parseErrors`; the applied diff
     lines are in the text), which goes through the same deny check and is withheld like a search result. `ast_edit`
     registers no reject handler, so only `resolve` carries a result for it; a custom tool's `reject` may.
+  - `tool_result` on `bash` with `details.toolCommands[]` (omp 19, `tools.commands` on by default): `resolve` and
+    `reject` also run as shell commands through omp's tool-command host as raw tools, with no extension wrapper, so no
+    inner `tool_call` or `tool_result` fires for them (verified in the code path, exec/tool-command-host.ts and
+    tools/tool-commands.ts; not by a live run). The applied diff lines reach the bash output text and the tool's details sit
+    in `toolCommands[].inner`. Every dispatch whose `tool` is `resolve` or `reject` has `inner.sourceResultDetails`
+    checked like the direct result and the whole bash result is withheld on a match.
+    The check needs `details.toolCommands`, which a cancelled run or a missing exit status (bash.ts throws a bare
+    `ToolError`) and an auto-backgrounded run lack: a foreground call moves to a background job after 60 s
+    (`FOREGROUND_WINDOW_MS`, async/auto-background.ts) with no model flag, and the job's final text arrives as an
+    `async-result` message that passes no `tool_result` hook. So the `tool_call` for bash denies, fail closed, any line
+    that invokes `resolve` or `reject` and is not exactly that one invocation (an optional leading `cd <dir> &&`, which
+    omp hoists, is allowed): `;`, `&&`, `||`, `|`, `&`, newline, subshell, redirect, assignment prefix, wrapper (`env`,
+    `time`, `sh -c`, `eval`) and quoted spellings are all mixed. A command word built by expansion (`$a$b`, `$(...)`,
+    a backtick, `re{solve,}`, `$'..'`) is mixed too, as are an `eval` or `sh -c` string, an `alias NAME=VALUE` value
+    and a function body that would be mixed or lone itself, so a name that omp dispatches after the shell expands the
+    line, or one defined in an earlier call, cannot reach it. Only the command word counts (after assignments, a
+    hoisted `cd X &&`, and the wrappers `env`, `time`, `timeout N`, `nice`, `nohup`, `command`, `builtin`, `exec`,
+    `xargs`, `sudo`; `$(...)` and backticks are scanned the same way), so `grep -rn resolve src`, `xargs grep resolve` or
+    a commit message that says "resolve" are not denied. An unquoted `\r` makes a line that mentions one mixed
+    (upstream's `isToolCommandLine` rejects it). A bash result for a staged line is withheld when it has no
+    `toolCommands`, an empty list, a dispatch without an `inner` object, or the background-start marker
+    `details.async`. A lone `resolve` can still be backgrounded (steer, detach, approval), which is why the result
+    check fails closed. The scan is lexical and over-blocks (any `$`-built command word is denied).
+    `propose` and `report_issue` come from the same special-commands set but return a plan verdict and an issue
+    receipt, not file content, so they are not gated. Ceiling: a command name read at run time from a file or an
+    earlier call's environment (`source f`, `. f`), a glob or PATH trick that resolves to the tool command, and an
+    expansion other than `$(...)` or a backtick inside an unquoted heredoc body.
   - `tool_result` on `write` with `details.xdev` (omp 18: the settle result of `xd://resolve` / `xd://reject`, in
     `details.xdev.inner.sourceResultDetails`): inert since omp 19.1.0 removed `xd://`, kept in place and checked the
     same way; removing it is an owner decision.
@@ -1134,7 +1161,7 @@ Mirrored code, re-diffed on every omp upgrade:
 | `extractFileMentions` (task `@path` mentions) | omp `utils/file-mentions.ts:32-54,169-188` |
 | Task items carry no file field, so the mentions in `task` and `steps` are the only task paths to deny. omp 18.19.0 removed `taskFile` (setting `task.file`) and 18.20.3 removed `sourceSession` with the bundled `seance` agent (an omp session id, or a path, one with `/` or `\` or ending in `.jsonl`, forked into the child; `task/seance.ts:110-132` at v18.16.0); the extension still denies a `sourceSession` given as a path, a check that is inert on the tested omp. The schema omp runs, `createTaskSchema`, declares `task` or `steps: "string[]"` and no file field, and deletes unknown keys (`"+": "delete"`); `keepItemModelKey` keeps only the `model` key on batch items. `validateTaskInput` accepts only a non-empty array of non-empty strings as `steps`, and not `task` with it | omp `task/types.ts:44-55,147-233`, `task/index.ts:319-340` |
 | `repairDoubleEncodedJsonString` (`repairedTask`, the double-encoded `task` and `context`) | omp `task/repair-args.ts` (pi-tui `tools/task-repair-args.ts` before omp 19), called from `task/index.ts:507`; since omp 19 it also promotes a JSON-string `tasks` to an array, which `tasksArray` mirrors |
-| Edit header grammar (`[PATH#TAG]`, `¶`, `*** ... File:`, `*** Move to:`, `MV`, sloppy `@@:open <path>`; `*** Edit File` is display-only history on omp 19) | omp `extensibility/tool-event-input.ts:38-106`; omp 19 `crates/edit/src/modes/hashline/input.rs` (the regexes became scanners), `tokenizer.rs` (identical to v18.22.0), `modes/sloppy/parse.rs` `header`, `file_path`; not mirrored: `edit.mode: magic`, `edit/magic-sections.ts` PATH_HEADER |
+| Edit header grammar (`[PATH#TAG]`, `¶`, `*** ... File:`, `*** Move to:`, `MV`, sloppy `@@:open <path>`; `*** Edit File` is display-only history on omp 19) | omp `extensibility/tool-event-input.ts:38-106`; omp 19 `crates/edit/src/modes/hashline/input.rs` (the regexes became scanners), `tokenizer.rs` (identical to v18.22.0), `modes/sloppy/parse.rs` `header`, `file_path`; magic mode `# path` (`edit/magic-sections.ts` PATH_HEADER, FENCE) mirrored, over-matching |
 | SQLite path end (`SQLITE_PATH_PATTERN`, `parseSqlitePathCandidates`, and from omp 19 the header-sniffed `parseSqliteSelectorBoundaryCandidates`) | omp `tools/sqlite-reader.ts:12,304-331`, `tools/read-sqlite.ts:65` |
 | Agent frontmatter (`parseFrontmatter` on Bun.YAML, `tools:` through `parseArrayOrCSV`) | pi-utils `frontmatter.ts`; omp `discovery/helpers.ts` `parseArrayOrCSV`, `parseAgentFields` |
 | Symlink resolution through a missing tail (`resolveEquivalentPath`) | pi-utils `dirs.ts` |
@@ -1177,7 +1204,9 @@ typing. Changed upstream, and handled here:
   result. Only `resolve` carries them for `ast_edit` (it registers no reject handler).
 - `edit.mode` defaults to `sloppy`, whose file header is `@@:open <path>` (the `*** Edit File:` form is display-only
   history), and the event normalizer reads no path from it: `editTargets` now reads it, with the JSON-string decode. New
-  `edit.mode: magic` names files as `# path` lines, not mirrored (a ceiling, see the comment at `editTargets`). The edit
+  `edit.mode: magic` names files as `# path` lines outside code fences, now mirrored by `editTargets`; it over-matches
+  a column-0 `# ` line in any edit text when ANY word of it hits a deny glob, e.g. a script comment `# load .env` (accepted,
+  see the comment there). The edit
   crate was renamed `pi-edit` to `edit`, its header regexes became scanners, and its tokenizer is byte-identical.
 - The task tool promotes a `tasks` string that holds a JSON array to the array after the `tool_call` event
   (`task/repair-args.ts` `parseStringTasks`), so the items of such a call reached a child unjudged and unscanned for
