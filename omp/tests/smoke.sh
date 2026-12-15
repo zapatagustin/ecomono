@@ -182,7 +182,8 @@ done
 # From omp 19 a print run (`omp -p`, which every scenario here is) and every subagent get personality "none", so the
 # PERSONALITY.md block ("## Comportamiento mentor", which appears only in claude/output-styles/ecomono.md) is no
 # longer in the prompt this smoke can read (omp: sdk.ts:5062). Only the link omp reads it through is checked; an
-# interactive session is where the persona itself shows.
+# interactive session is where the persona itself shows. So this is no persona check any more, only a link check:
+# a broken PERSONALITY.md link would otherwise go unseen until someone opens a TUI session.
 if [ -s "$OMP/PERSONALITY.md" ] && grep -q "## Comportamiento mentor" "$OMP/PERSONALITY.md"; then
   echo "ok: discovery: PERSONALITY.md is linked and carries '## Comportamiento mentor'"
 else

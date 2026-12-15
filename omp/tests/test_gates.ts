@@ -408,7 +408,8 @@ while [ "$(ls "${d}" | wc -l)" -lt ${n} ] && [ $i -lt 100 ]; do sleep 0.05; i=$(
     assert.equal(recorded(d, "secret-access-gate"), undefined, `${op}: no secret gate`)
   }
 
-  // Ungated by design (owner decision pending): the other gitlab ops, and the github ops that edit what exists.
+  // Ungated by design (owner decision: mr_update, mr_note and job_retry stay ungated): the other gitlab ops, and the
+  // github ops that edit what exists. They publish nothing new and push no commits, so no delivery gate applies.
   for (const ev of [
     gitlab("repo_view"),
     gitlab("mr_update"),

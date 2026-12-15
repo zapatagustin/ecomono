@@ -497,9 +497,15 @@ const never = () => new Promise(() => {})
   assert.deepEqual(none.calls.warn, [])
   await none.fire("before_agent_start", prompt, none.ctx)
   await none.fire("before_agent_start", prompt, none.ctx)
-  assert.equal(none.calls.warn.length, 1)
+  // An unreadable version is a fault too, so a headless run leaves a trace: the logger (drift), extensionFault's first
+  // line and a line in version-check.log, once across two prompts.
+  assert.equal(none.calls.warn.length, 2, none.calls.warn.join("\n"))
   assert.ok(none.calls.warn[0].includes("unexpected omp shape, pi.pi.VERSION"), none.calls.warn[0])
-  assert.equal(none.ctx.recorded.notify.length, 0)
+  assert.ok(none.calls.warn[1].includes("[version-check] failing open: omp version unreadable"), none.calls.warn[1])
+  assert.equal(none.ctx.recorded.notify.length, 1)
+  const versionLog = join(process.env.XDG_STATE_HOME!, "ecomono", "version-check.log")
+  assert.equal(readFileSync(versionLog, "utf8").trim().split("\n").length, 1, "one state-log line for two prompts")
+  assert.ok(readFileSync(versionLog, "utf8").includes("pi.pi.VERSION is not a string"))
 
   // A throwing getter: logged once across two prompts, and the registry refresh of each prompt still runs.
   const broken = versioned(undefined)
@@ -509,6 +515,8 @@ const never = () => new Promise(() => {})
   assert.equal(broken.calls.exec.length, 2, "the refresh ran")
   const unread = broken.calls.warn.filter((l) => l.includes("omp version not checked"))
   assert.ok(unread.length === 1 && unread[0].includes("no sdk"), broken.calls.warn.join("\n"))
+  assert.ok(broken.calls.warn.some((l) => l.includes("[version-check] failing open: omp version unreadable") && l.includes("no sdk")), broken.calls.warn.join("\n"))
+  assert.ok(readFileSync(versionLog, "utf8").includes("no sdk"), "the throw is in the state log too")
   assert.equal(mismatch(broken).length, 0)
 
   // Another omp: one warning across two prompts and a second factory (a subagent's, or a new session's).

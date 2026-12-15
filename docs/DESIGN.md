@@ -1124,14 +1124,16 @@ A change to one of the surfaces is caught by one of three nets, in this order of
   closed would brick every session after an upgrade) and logs `ecomono: unexpected omp shape, <kind>: ...` once
   per kind and session: a `read` call with no `path`/`paths`, a `task` call with neither `tasks[]` nor `agent`,
   `ctx.agent` without a `kind` or a subagent without a `name`, a spawn without an array `patterns`, a
-  non-error search result whose `details` has none of `files`, `fileMatches`, `fileReplacements` and `hits`, and a
+  non-error search result whose `details` has none of `files`, `fileMatches` and `hits`, a non-error `resolve` /
+  `reject` result (direct, or a bash `toolCommands` dispatch) with no `sourceResultDetails`, and a
   `pi.pi.VERSION` that is not a string, and a task `steps` that is not an array of strings (the gates read it all the same).
 - **The mirror table** below, re-diffed on every upgrade.
 
 Not covered by the smoke, and so resting on the fake-pi tests (events built by hand to the 19.6.1 shape) and the
 mirror table: the read post-check (`details.{suffixResolution,displayReadTargets,resolvedPath,isDirectory}`), the
 search post-check (`details.{files,fileMatches,binaryMatches,fileReplacements,hits,lexicalFallback,parseErrors}`)
-and the `details` it replaces, the resolve/reject result withhold (`details.sourceResultDetails`; `write`
+and the `details` it replaces, the resolve/reject result withhold (`details.sourceResultDetails`, and
+`details.toolCommands[].inner.sourceResultDetails` for a bash-hosted `resolve`/`reject`; `write`
 `details.xdev.inner.sourceResultDetails` on omp 18), the
 `sourceSession` deny, edit inputs, prompt capture, the compaction style and the `ui.confirm` flow. The
 upgrade protocol in the README starts here. Ranges are relative to the omp, pi-tui and pi-utils package sources and
@@ -1170,7 +1172,8 @@ Surfaces relied on:
   `ast_grep.path`, `edit.{path,paths,input}`, `github.op`,
   `task.{context,agent,task,steps,tasks[]}`; read
   `details.{suffixResolution,displayReadTargets,resolvedPath,isDirectory}`; search `details.{files,fileMatches,binaryMatches,hits,lexicalFallback}`,
-  `ast_grep` `details.parseErrors`; the `resolve` / `reject` result `details.sourceResultDetails`
+  `ast_grep` `details.parseErrors`; the `resolve` / `reject` result `details.sourceResultDetails`, and for the same
+  tools run from bash the post-check surface `details.toolCommands[].inner` (its `sourceResultDetails`)
   (omp 19; `details.xdev.{tool,inner.sourceResultDetails}` of the `xd://resolve` / `xd://reject` write result on omp 18).
 - Output notices, MCP tool naming `mcp__ecomono_memory_<tool>`, MCP file discovery and the dashboard writer,
   `RULES.md`/`PERSONALITY.md`/agents/commands discovery, skills from `~/.agents/skills`, Handlebars command
@@ -1186,15 +1189,15 @@ typing. Changed upstream, and handled here:
 
 - A built-in `gitlab` tool: `mr_create` publishes a merge request and `mr_push` pushes commits. Both go through the
   diff-size and receipt gates as the github tool's `pr_create` / `pr_push` do (same two synthetic commands). Ungated,
-  left to the owner: github `pr_update`, gitlab `mr_update`, `mr_note`, `mr_discussion_resolve`, `job_retry`.
+  by the owner's decision: github `pr_update`, gitlab `mr_update`, `mr_note`, `mr_discussion_resolve`, `job_retry`.
 - `resolve` and `reject` are tools (they were `write`s to `xd://resolve` and `xd://reject`); the settled preview's
   `details.sourceResultDetails` carries the source tool's files and diff lines, so both are post-checked like a search
   result. `ast_edit` is denied at `tool_call`, so only a custom tool's preview reaches them.
 - `edit.mode` defaults to `sloppy`, whose file header is `@@:open <path>` (the `*** Edit File:` form is display-only
   history), and the event normalizer reads no path from it: `editTargets` now reads it, with the JSON-string decode. New
   `edit.mode: magic` names files as `# path` lines outside code fences, now mirrored by `editTargets`; it over-matches
-  a column-0 `# ` line in any edit text when ANY word of it hits a deny glob, e.g. a script comment `# load .env` (accepted,
-  see the comment there). The edit
+  a column-0 `# ` line in any edit text when the rest of the line, read as one path, hits a deny glob, e.g. a script
+  comment `# .env` (accepted, see the comment there). The edit
   crate was renamed `pi-edit` to `edit`, its header regexes became scanners, and its tokenizer is byte-identical.
 - The task tool promotes a `tasks` string that holds a JSON array to the array after the `tool_call` event
   (`task/repair-args.ts` `parseStringTasks`), so the items of such a call reached a child unjudged and unscanned for
@@ -1216,8 +1219,14 @@ typing. Changed upstream, and handled here:
   rest of the line (edit/magic-sections.ts PATH_HEADER), and is not split into words.
   Result post-checks are not model-proof by themselves: a model can create files with colon-heavy names and list them
   (glob, grep, a directory read), so omp's lists are no trusted input either. An entry that exists as-is is the file
-  omp listed or opened and is checked with no `:`/`?` cuts and no charge, as before the cuts existed, so a 10k-entry
-  directory listing passes. An entry that does not exist (a sqlite selector in `displayReadTargets`) is checked as
+  omp listed or opened and is checked with no `:`/`?` cuts, no split into words, no `.db`/`.sqlite` prefixes and no
+  charge (its own path and its read-selector cut are the only candidates), so a 10k-entry directory listing passes;
+  measured on the desktop, 30000 existing names of 100 words took 2.2 s before that and 0.4 s after, and 30 files under
+  a 3500-byte directory of `.db:/` took 9.6 s before and 3 ms after. A 50000-entry directory of ordinary names takes
+  about 0.7 s, so there is no count cap. A `parseErrors` entry over 4096 bytes is a limit hit before it is split on
+  `: ` (the joins of an entry of N segments are quadratic: 20000 of them took 2.3 s). Every limit hit, a fail-closed
+  block or a withhold, also writes a line to `ecomono.log` in the state directory, naming the tool and the size of the
+  input. An entry that does not exist (a sqlite selector in `displayReadTargets`) is checked as
   typed text, its own text free and what is made from it (cuts, parts) charged to one budget per result, which
   withholds the result when exceeded. `realish` tries the whole path, then bisects for the longest resolvable head
   instead of walking up one component at a time. Measured on the desktop through the handler, each hostile shape above
