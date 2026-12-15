@@ -16,7 +16,7 @@ const result = (text: string, details: unknown = { action: "references", success
 
 // ---- tool_call: `file` is the file omp opens, for every action ---------------------------------------------------
 
-const fileActions = ["diagnostics", "definition", "type_definition", "implementation", "references", "hover", "symbols", "code_actions", "capabilities", "reload", "request"]
+const fileActions = ["diagnostics", "definition", "type_definition", "implementation", "references", "symbols", "code_actions", "capabilities", "reload", "request"]
 for (const action of fileActions) {
   if (action !== "request") assert.equal(await call({ action, file: "src/a.ts", line: 1, symbol: "x" }), undefined, `${action}: an allowed file passes`)
   for (const file of [".env", "@.env", "~/.ssh/id_ed25519", "secrets/k.ts", "sub/../credentials.json", '".env"']) {
@@ -30,6 +30,13 @@ for (const action of ["status", "reload"]) assert.equal(await call({ action }), 
 assert.equal(await call({ action: "symbols", file: "*", query: "x" }), undefined, "workspace scope passes")
 assert.equal(await call({ action: "diagnostics", file: "*" }), undefined)
 
+// hover prints the literal types of the symbol (`const KEY: "sk-..."`), with no path to judge: denied, definition stays
+for (const file of ["src/a.ts", ".env"]) {
+  const r = await call({ action: "hover", file, line: 1, symbol: "KEY" })
+  assert.equal(r?.block, true, `hover ${file}`)
+  assert.match(r.reason, /lsp hover/)
+}
+
 // diagnostics: `;` list and glob, as resolveDiagnosticTargets reads them (omp: lsp/utils.ts:475-528)
 assert.equal(await call({ action: "diagnostics", file: "a.ts;b.ts" }), undefined)
 assert.equal((await call({ action: "diagnostics", file: "a.ts; .env" }))?.block, true, "a denied entry of a list")
@@ -37,16 +44,22 @@ assert.equal((await call({ action: "diagnostics", file: "a.ts;secrets/x.ts;b.ts"
 assert.equal(await call({ action: "diagnostics", file: "src/**/*.ts" }), undefined, "a glob is judged by the files its result lists")
 
 // over-long and malformed input fails closed or passes as typed, never throws
-const long = await call({ action: "hover", file: "a/".repeat(2100) })
+const long = await call({ action: "definition", file: "a/".repeat(2100) })
 assert.equal(long?.block, true)
 assert.match(long.reason, /has too many or too long paths to check/)
-assert.equal(await call({ action: "hover", file: 5 }), undefined, "a non-string file is omp's schema error, not a path")
+assert.equal(await call({ action: "definition", file: 5 }), undefined, "a non-string file is omp's schema error, not a path")
 
 // ---- tool_call: the ops that write -------------------------------------------------------------------------------
 
 // rename_file: `file` is the source, `new_name` the destination; a bare name stays next to the source (lsp/tool.ts:775-779)
-assert.equal(await call({ action: "rename_file", file: "src/a.ts", new_name: "src/b.ts" }), undefined)
-assert.equal(await call({ action: "rename_file", file: "src/a.ts", new_name: "b.ts" }), undefined)
+// without apply:false the import rewrites of the servers are written, to files only they know (tool.ts:983)
+for (const apply of [undefined, true, null, "false", 0]) {
+  const r = await call({ action: "rename_file", file: "src/a.ts", new_name: "src/b.ts", ...(apply === undefined ? {} : { apply }) })
+  assert.equal(r?.block, true, `rename_file apply=${String(apply)}`)
+  assert.match(r.reason, /lsp rename_file/)
+}
+assert.equal(await call({ action: "rename_file", file: "src/a.ts", new_name: "src/b.ts", apply: false }), undefined, "the preview")
+assert.equal(await call({ action: "rename_file", file: "src/a.ts", new_name: "b.ts", apply: false }), undefined)
 for (const input of [
   { file: ".env", new_name: "b" },
   { file: ".env", new_name: "x/b" },
@@ -57,26 +70,35 @@ for (const input of [
   { file: "secrets/a.ts", new_name: "b.ts" },
   { file: "a.ts", new_name: "secrets/b.ts" },
   { file: "sub/a.ts", new_name: ".env" }, // bare: sub/.env
-  { file: "secrets/a.ts", new_name: "b.ts", apply: false },
 ]) {
-  const r = await call({ action: "rename_file", ...input })
+  const r = await call({ action: "rename_file", apply: false, ...input })
   assert.equal(r?.block, true, JSON.stringify(input))
   assert.match(r.reason, /opencode\/opencode\.json/)
 }
-assert.equal((await call({ action: "rename_file", file: "a.ts", new_name: "x".repeat(5000) + "/b" }))?.block, true, "an over-long destination fails closed")
+assert.equal((await call({ action: "rename_file", file: "a.ts", new_name: "x".repeat(5000) + "/b", apply: false }))?.block, true, "an over-long destination fails closed")
 // a bare destination is joined to the source's directory: `new_name` of `..` climbs out of a denied one
-assert.equal((await call({ action: "rename_file", file: "secrets/a.ts", new_name: ".." }))?.block, true)
+assert.equal((await call({ action: "rename_file", file: "secrets/a.ts", new_name: "..", apply: false }))?.block, true)
 
 // a directory moves its whole content
 {
   mkdirSync(join(cwd, "pkg/inner"), { recursive: true })
   writeFileSync(join(cwd, "pkg/ok.ts"), "")
-  assert.equal(await call({ action: "rename_file", file: "pkg", new_name: "pkg2" }), undefined, "a clean directory")
+  assert.equal(await call({ action: "rename_file", file: "pkg", new_name: "pkg2", apply: false }), undefined, "a clean directory")
   writeFileSync(join(cwd, "pkg/.env"), "")
-  assert.equal((await call({ action: "rename_file", file: "pkg", new_name: "pkg2" }))?.block, true, "a directory that holds .env")
+  assert.equal((await call({ action: "rename_file", file: "pkg", new_name: "pkg2", apply: false }))?.block, true, "a directory that holds .env")
   mkdirSync(join(cwd, "d2/inner"), { recursive: true })
   writeFileSync(join(cwd, "d2/inner/id.pem"), "")
-  assert.equal((await call({ action: "rename_file", file: "d2", new_name: "d3" }))?.block, true, "a denied file one level down")
+  assert.equal((await call({ action: "rename_file", file: "d2", new_name: "d3", apply: false }))?.block, true, "a denied file one level down")
+  mkdirSync(join(cwd, "d4/a/b/c"), { recursive: true })
+  assert.equal(await call({ action: "rename_file", file: "d4", new_name: "d5", apply: false }), undefined)
+  writeFileSync(join(cwd, "d4/a/b/c/.env"), "")
+  assert.equal((await call({ action: "rename_file", file: "d4", new_name: "d5", apply: false }))?.block, true, "a denied file at depth 4")
+  // the walk is capped like upstream's enumerateRenamePairs (1000 entries) and fails closed past it
+  mkdirSync(join(cwd, "big"))
+  for (let i = 0; i < 1001; i++) writeFileSync(join(cwd, "big", `f${i}.ts`), "")
+  const big = await call({ action: "rename_file", file: "big", new_name: "big2", apply: false })
+  assert.equal(big?.block, true, "past the cap")
+  assert.match(big.reason, /too many or too long paths/)
 }
 
 // rename: its edits land in files only the server knows; only the preview is let through
@@ -110,7 +132,7 @@ for (const input of [{ query: "workspace/executeCommand", payload: "{}" }, { que
 
 const notice = /opencode\/opencode\.json denies; result withheld/
 {
-  const out = await result("Found 2 reference(s):\n  src/a.ts:3:5\n    foo()\n  src/b.ts:9:1")
+  const out = await result("Found 2 reference(s):\n  src/a.ts:3:5\n    foo()\n  src/b.ts:9:1\n⚠ 1 location(s) do not mention x (src/c.ts:1:2, …)\nsrc/d.ts(1,2): error TS1: e.g. fine")
   assert.equal(out, undefined, "a clean result is left as it is")
   assert.equal(await fire("tool_result", { toolName: "hover", toolCallId: "c", input: {}, content: [{ type: "text", text: "secrets/k.ts:1:1" }], details: {} }, ctx), undefined, "not an lsp result")
 }
@@ -130,6 +152,12 @@ const leaks: Record<string, string> = {
   "preview delete op": "Rename preview:\n  DELETE: .env",
   "preview create op": "Rename preview:\n  CREATE: .ssh/authorized_keys",
   "multi-target diagnostics": "✗ secrets/k.ts: 2 errors\n✓ src/a.ts: no issues",
+  "missing occurrences note": "No references found\n⚠ 2 textual occurrence(s) of \"KEY\" were not returned (index incomplete): a.ts:3, secrets/k.ts:5",
+  "off target note": "Found 3 reference(s):\n  a.ts:1:1\n⚠ 3 location(s) do not mention X (a.ts:1:2, credentials.json:3:4, …)",
+  "tsc workspace diagnostics": "Workspace diagnostics (TypeScript):\nsrc/a.ts(1,2): error TS2322: x\nsecrets/k.ts(3,14): error TS2322: y",
+  "tsc line, file only": "credentials.json(3,14): error TS1005: z",
+  "deadline note": "⚠ Deadline reached; unverified: a.ts, secrets/k.ts",
+  "bracketed": "see [.ssh/config] or (secrets/k.ts)",
   "dest of a rename": "Renamed 1 file under pkg → .env",
 }
 for (const [name, text] of Object.entries(leaks)) {
@@ -156,7 +184,7 @@ for (const content of [undefined, [], [{ type: "image" }], "str"]) {
   const t0 = Date.now()
   assert.equal(await result(huge), undefined, "a path of its own is free, as in the search post-check")
   // a text that is made into thousands of parts is what the budget is for
-  const r = await result("  " + Array.from({ length: 20000 }, (_, i) => `w${i}`).join(" ") + ":1:1")
+  const r = await result(Array.from({ length: 400 }, (_, i) => `w${i}.ts` + ":q".repeat(30)).join(" "))
   assert.equal(r?.isError, true)
   assert.match(r.content[0].text, /has too many or too long paths to check/)
   assert.ok(Date.now() - t0 < 5000, "bounded work")
@@ -165,6 +193,8 @@ for (const content of [undefined, [], [{ type: "image" }], "str"]) {
   const t1 = Date.now()
   await result(": ".repeat(200000))
   await result("x:1".repeat(100000))
+  await result("(".repeat(100000) + "a")
+  await result(")".repeat(100000) + "a.ts" + ")".repeat(100000))
   assert.ok(Date.now() - t1 < 5000, "no quadratic scan")
 }
 
