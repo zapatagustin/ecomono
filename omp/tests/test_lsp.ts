@@ -2,7 +2,7 @@
 // fake-pi. Plain assert script. The gate matches path strings; a fixture directory exists only where the gate lists one.
 import { dir, makeCtx, makePi } from "./fake-pi.ts"
 import assert from "node:assert/strict"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { REPO, ecomono } from "../extensions/ecomono/index.ts"
 
@@ -135,6 +135,19 @@ const notice = /opencode\/opencode\.json denies; result withheld/
   const out = await result("Found 2 reference(s):\n  src/a.ts:3:5\n    foo()\n  src/b.ts:9:1\n⚠ 1 location(s) do not mention x (src/c.ts:1:2, …)\nsrc/d.ts(1,2): error TS1: e.g. fine")
   assert.equal(out, undefined, "a clean result is left as it is")
   assert.equal(await fire("tool_result", { toolName: "hover", toolCallId: "c", input: {}, content: [{ type: "text", text: "secrets/k.ts:1:1" }], details: {} }, ctx), undefined, "not an lsp result")
+}
+// a bare token (no separator, no file://, no ~) is judged only when it exists in cwd
+writeFileSync(join(cwd, ".env"), "")
+writeFileSync(join(cwd, "credentials.json"), "")
+for (const code of ["const k = process.env.API_KEY", "const v = import.meta.env.VITE_X", "const e = Bun.env.X", "return opts.env", "x = a.env.b, c.env"]) {
+  assert.equal(await result(`Found 1 reference(s):\n  src/a.ts:3:5\n    ${code}`), undefined, code)
+}
+assert.equal((await result("Found 1 reference(s):\n  src/secrets.ts:3\n  secrets/k.ts:3:1"))?.isError, true, "a separator is always judged")
+assert.equal((await result("Found 1 reference(s):\n  .env:3:1"))?.isError, true, "a bare file that exists")
+assert.equal((await result("see file:///x/.ssh/id and ~/.ssh/id and a\\.ssh\\id"))?.isError, true, "file://, ~ and a backslash")
+{
+  symlinkSync("nowhere", join(cwd, "dangling.pem"))
+  assert.equal((await result("  dangling.pem:1:1"))?.isError, true, "a broken link counts as existing")
 }
 const leaks: Record<string, string> = {
   definition: "Found 1 definition(s):\n  secrets/k.ts:3:5\n    const KEY = 'x'",
