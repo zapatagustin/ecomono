@@ -27,15 +27,10 @@ if [[ $cmd =~ $cre ]]; then
   read -ra ct <<< "${BASH_REMATCH[1]//[\"\']/}"
   for ((k = 0; k < ${#ct[@]}; k++)); do [ "${ct[k]}" = -C ] && cdirs+=("${ct[k + 1]}"); done
 fi
-if ! delivery_cwd "$cmd" "${cdirs[@]}"; then
-  r="This gate cannot resolve which repository the delivery runs from, so its diff size was not checked. $DCWD_ERR"
-  jq -cn --arg r "$r" --arg m "$mode" '{
-    hookSpecificOutput: ({hookEventName: "PreToolUse", additionalContext: $r}
-      + (if $m == "bypassPermissions" then {} else {permissionDecision: "ask", permissionDecisionReason: $r} end)),
-    systemMessage: "⚠ Cannot resolve which repository this delivery runs from."
-  }'
-  exit 0
-fi
+# ecomono: a reminder never prompts because it could not resolve the target: fall back to the
+# session repo and judge the size there, as it always did.
+session_dir=$PWD
+delivery_cwd "$cmd" "${cdirs[@]}" || cd "$session_dir" || exit 0
 
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
 

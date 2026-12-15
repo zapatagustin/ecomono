@@ -1256,7 +1256,7 @@ long one is compressed twice. (c) A leading `cd X && ...` in a bash command is h
 as `cd other-repo && <push>` was recognised but judged against the session repository (its review mode, its receipt,
 its diff). `claude/hooks/delivery-cwd.sh` now resolves the leading `cd`/`pushd` (same grammar as omp's
 `extractLeadingCdTarget`: one path token, `&&` or `;`) and every `git -C`, and both gates run there; a directory it
-cannot resolve statically is refused (the diff-size reminder asks). OpenCode and omp get this for free, both pass the raw
+cannot resolve statically is refused (the diff-size reminder falls back to the session repo and never prompts for it). OpenCode and omp get this for free, both pass the raw
 command to the scripts.
 The line citations of the earlier re-diff records below are the v18.22.0 positions they described.
 

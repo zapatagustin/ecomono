@@ -15,14 +15,17 @@
 # directory that is not inside a git work tree.
 #
 # ecomono: THE NON-LEADING `cd` SCAN IS TEXT, NOT A SHELL PARSER, and has an open ceiling. Not
-# caught, so judged in the directory the gate resolved: `eval`, `source` / `.`, a heredoc or
-# here-string fed to a shell, `"cd"` / `'cd'` / `c\d` / `\cd`, `/bin/bash -c` and `bash -o ... -c`,
-# `x=1 cd` / `nohup cd`, `env -C`, `--git-dir` / `--work-tree` / `GIT_DIR=`, a backtick command
-# substitution inside double quotes (backticks there are usually Markdown), a nested quote inside
-# a `$(...)` in double quotes, and a second delivery in a chain. Caught: a `cd` after a separator,
-# keyword or prefix (`then`, `do`, `time`, `!`, `command`, `builtin`), in a `bash|sh|zsh -c`
-# script, and in a `$(...)` span inside double quotes. Quoted text, `#` comments and heredoc
-# bodies are data, except a heredoc that feeds a shell (`bash <<X`, or inside `bash -c "$(...)"`). A `cd` after the delivery is refused as
+# caught, so judged in the directory the gate resolved: `eval`, `source` / `.`, a script piped to
+# a shell (`cat <<X | bash`, `echo '...' | sh`), a here-string (`bash <<< '...'`), `"cd"` / `'cd'` /
+# `c\d` / `\cd`, `/bin/bash -c` and `bash -o ... -c`, `x=1 cd` / `VAR=1 cd` / `nohup cd`, `env -C`,
+# `case ... in x) cd ...;; esac` (`)` is not a command-position separator), `--git-dir` /
+# `--work-tree` / `GIT_DIR=`, a backtick command substitution inside double quotes (backticks there
+# are usually Markdown), a nested quote inside a `$(...)` in double quotes, `$((1<<2))` (it opens a
+# phantom heredoc that hides the lines after it), and a second delivery in a chain.
+# Caught: a `cd` after a separator, keyword or prefix (`then`, `do`, `time`, `!`, `command`,
+# `builtin`), in a `bash|sh|zsh -c` script, and in a `$(...)` span inside double quotes. Quoted
+# text, `#` comments and heredoc bodies are data, except a heredoc that is the stdin of a shell
+# (`bash <<X`, `sh -s <<X`) or sits inside `bash|sh|zsh -c "$(...)"`, whose body is scanned. A `cd` after the delivery is refused as
 # well (the scan does not know where the delivery sits), costing a retry without it.
 # Upgrade path: enforce in CI, where the party being gated does not control the command.
 # Sets DCWD_S to <text> minus heredoc bodies and quoted strings (each becomes `Q`), so a commit

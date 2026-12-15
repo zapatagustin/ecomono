@@ -380,7 +380,7 @@ The gate judges the repository the command delivers from, not the session's. `de
 (sourced by this gate and by the diff-size reminder) follows a leading `cd <path> && ...`,
 `cd <path>; ...` or `pushd <path> && ...` (one bare or quoted path; `~`, `~/x` and relative paths
 resolve against `$HOME` and the session cwd) and every `git -C <path>`. When it cannot, the gate
-refuses (the reminder asks) rather than judge the session repo: a `cd` that is not the first step
+refuses (the diff-size reminder falls back to the session repo, never prompting) rather than judge the session repo: a `cd` that is not the first step
 (chained, in a subshell, after `||`), a path with `$`, a backtick, a glob character, a backslash
 or `~user`, a missing directory, and a directory outside a git work tree. Keywords and prefixes
 before the `cd` (`then`, `do`, `time`, `!`, `command`, `builtin`) and a `cd` inside a `bash -c`

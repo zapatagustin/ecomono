@@ -53,14 +53,15 @@ check "pushd"                                  "pushd $big && gh pr create"    '
 check "git -C into the large repo"             "git -C $big push"              '^ask:.*401 changed lines'
 check "large session, cd into the small repo"  "cd $repo && git push"          '^allow$' "$big"
 check "large session, git -C small repo"       "git -C $repo push"             '^allow$' "$big"
-check "variable target asks, not session repo" 'cd $X && git push'             '^ask:.*cannot resolve'
-check "non-leading cd asks"                    "echo hi && cd $big && git push" '^ask:.*cannot resolve'
-check "cd into a non-repo asks"                "cd $tmp && git push"           '^ask:.*cannot resolve'
-for f in "if true; then cd $big; git push; fi" "time cd $big && git push" "command cd $big && git push" \
-  "bash -c 'cd $big && git push'" "sh -c \"cd $big; git push\""; do
-  check "refused: ${f:0:40}" "$f" '^ask:.*cannot resolve'
+# A target it cannot resolve never prompts: this is a reminder, so it falls back to the session
+# repo and judges the size there, as it always did. Small session: silent. Large session: asks 401.
+for f in 'cd $X && git push' 'cd "$(git rev-parse --show-toplevel)" && git push' 'git push && cd ..' \
+  "echo hi && cd $big && git push" "cd $tmp && git push" "if true; then cd $big; git push; fi" \
+  "time cd $big && git push" "bash -c 'cd $big && git push'" "sh -c \"cd $big; git push\""; do
+  check "unresolvable, small session: silent: ${f:0:30}" "$f" '^allow$'
+  check "unresolvable, large session: measured there: ${f:0:30}" "$f" '^ask:.*401 changed lines' "$big"
 done
 check "cd mentioned in a quoted message is not a cd" "git commit -m 'a; cd b' && git push" '^allow$'
-MODE=bypassPermissions check "unresolvable is advisory under bypass" 'cd $X && git push' '^advisory:.*cannot resolve'
+MODE=bypassPermissions check "unresolvable, large session: advisory" 'cd $X && git push' '^advisory:.*401' "$big"
 
 exit $fail
