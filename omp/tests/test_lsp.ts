@@ -1,0 +1,169 @@
+// The lsp tool gate of the omp extension (docs/DESIGN.md, omp target > Handler contracts: the lsp tool), driven through
+// fake-pi. Plain assert script. The gate matches path strings; a fixture directory exists only where the gate lists one.
+import { dir, makeCtx, makePi } from "./fake-pi.ts"
+import assert from "node:assert/strict"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { REPO, ecomono } from "../extensions/ecomono/index.ts"
+
+const { pi, fire } = makePi()
+ecomono({ repo: REPO, hooksDir: dir("hooks") })(pi)
+const cwd = dir("cwd")
+const ctx = makeCtx({ cwd })
+const call = (input: unknown) => fire("tool_call", { toolName: "lsp", toolCallId: "c", input }, ctx)
+const result = (text: string, details: unknown = { action: "references", success: true, request: { file: "a.ts" } }) =>
+  fire("tool_result", { toolName: "lsp", toolCallId: "c", input: {}, content: [{ type: "text", text }], details }, ctx)
+
+// ---- tool_call: `file` is the file omp opens, for every action ---------------------------------------------------
+
+const fileActions = ["diagnostics", "definition", "type_definition", "implementation", "references", "hover", "symbols", "code_actions", "capabilities", "reload", "request"]
+for (const action of fileActions) {
+  if (action !== "request") assert.equal(await call({ action, file: "src/a.ts", line: 1, symbol: "x" }), undefined, `${action}: an allowed file passes`)
+  for (const file of [".env", "@.env", "~/.ssh/id_ed25519", "secrets/k.ts", "sub/../credentials.json", '".env"']) {
+    const r = await call({ action, file })
+    assert.equal(r?.block, true, `${action} ${file}`)
+    assert.match(r.reason, /opencode\/opencode\.json/, `${action} ${file}`)
+  }
+}
+assert.equal((await call({ action: "DEFINITION", file: ".env" }))?.block, true, "the action is read in any case, as omp's approval does")
+for (const action of ["status", "reload"]) assert.equal(await call({ action }), undefined, `${action} without a file passes`)
+assert.equal(await call({ action: "symbols", file: "*", query: "x" }), undefined, "workspace scope passes")
+assert.equal(await call({ action: "diagnostics", file: "*" }), undefined)
+
+// diagnostics: `;` list and glob, as resolveDiagnosticTargets reads them (omp: lsp/utils.ts:475-528)
+assert.equal(await call({ action: "diagnostics", file: "a.ts;b.ts" }), undefined)
+assert.equal((await call({ action: "diagnostics", file: "a.ts; .env" }))?.block, true, "a denied entry of a list")
+assert.equal((await call({ action: "diagnostics", file: "a.ts;secrets/x.ts;b.ts" }))?.block, true)
+assert.equal(await call({ action: "diagnostics", file: "src/**/*.ts" }), undefined, "a glob is judged by the files its result lists")
+
+// over-long and malformed input fails closed or passes as typed, never throws
+const long = await call({ action: "hover", file: "a/".repeat(2100) })
+assert.equal(long?.block, true)
+assert.match(long.reason, /has too many or too long paths to check/)
+assert.equal(await call({ action: "hover", file: 5 }), undefined, "a non-string file is omp's schema error, not a path")
+
+// ---- tool_call: the ops that write -------------------------------------------------------------------------------
+
+// rename_file: `file` is the source, `new_name` the destination; a bare name stays next to the source (lsp/tool.ts:775-779)
+assert.equal(await call({ action: "rename_file", file: "src/a.ts", new_name: "src/b.ts" }), undefined)
+assert.equal(await call({ action: "rename_file", file: "src/a.ts", new_name: "b.ts" }), undefined)
+for (const input of [
+  { file: ".env", new_name: "b" },
+  { file: ".env", new_name: "x/b" },
+  { file: "a.ts", new_name: ".env" },
+  { file: "a.ts", new_name: "x/.env" },
+  { file: "a.ts", new_name: "@.env" },
+  { file: "a.ts", new_name: "~/.ssh/k" },
+  { file: "secrets/a.ts", new_name: "b.ts" },
+  { file: "a.ts", new_name: "secrets/b.ts" },
+  { file: "sub/a.ts", new_name: ".env" }, // bare: sub/.env
+  { file: "secrets/a.ts", new_name: "b.ts", apply: false },
+]) {
+  const r = await call({ action: "rename_file", ...input })
+  assert.equal(r?.block, true, JSON.stringify(input))
+  assert.match(r.reason, /opencode\/opencode\.json/)
+}
+assert.equal((await call({ action: "rename_file", file: "a.ts", new_name: "x".repeat(5000) + "/b" }))?.block, true, "an over-long destination fails closed")
+// a bare destination is joined to the source's directory: `new_name` of `..` climbs out of a denied one
+assert.equal((await call({ action: "rename_file", file: "secrets/a.ts", new_name: ".." }))?.block, true)
+
+// a directory moves its whole content
+{
+  mkdirSync(join(cwd, "pkg/inner"), { recursive: true })
+  writeFileSync(join(cwd, "pkg/ok.ts"), "")
+  assert.equal(await call({ action: "rename_file", file: "pkg", new_name: "pkg2" }), undefined, "a clean directory")
+  writeFileSync(join(cwd, "pkg/.env"), "")
+  assert.equal((await call({ action: "rename_file", file: "pkg", new_name: "pkg2" }))?.block, true, "a directory that holds .env")
+  mkdirSync(join(cwd, "d2/inner"), { recursive: true })
+  writeFileSync(join(cwd, "d2/inner/id.pem"), "")
+  assert.equal((await call({ action: "rename_file", file: "d2", new_name: "d3" }))?.block, true, "a denied file one level down")
+}
+
+// rename: its edits land in files only the server knows; only the preview is let through
+for (const apply of [undefined, true, null, "false", 0]) {
+  const r = await call({ action: "rename", file: "a.ts", line: 1, symbol: "x", new_name: "y", ...(apply === undefined ? {} : { apply }) })
+  assert.equal(r?.block, true, `rename apply=${String(apply)}`)
+  assert.match(r.reason, /lsp rename/)
+}
+assert.equal(await call({ action: "rename", file: "a.ts", line: 1, symbol: "x", new_name: "y", apply: false }), undefined, "the preview")
+assert.equal((await call({ action: "rename", file: ".env", new_name: "y", apply: false }))?.block, true, "the preview of a denied file")
+assert.equal((await call({ action: "RENAME", file: "a.ts", new_name: "y" }))?.block, true)
+
+// code_actions: listing passes, applying (a workspace edit or a server command) does not
+assert.equal(await call({ action: "code_actions", file: "a.ts", line: 1 }), undefined)
+assert.equal(await call({ action: "code_actions", file: "a.ts", line: 1, apply: false }), undefined)
+assert.equal(await call({ action: "code_actions", file: "a.ts", query: "quickfix" }), undefined, "a kind query lists")
+for (const apply of [true, "true", null, 1]) {
+  const r = await call({ action: "code_actions", file: "a.ts", apply, query: "x" })
+  assert.equal(r?.block, true, `code_actions apply=${String(apply)}`)
+  assert.match(r.reason, /lsp code_actions/)
+}
+
+// request: an arbitrary method and payload, with its own uris, never judged; denied with or without a file
+for (const input of [{ query: "workspace/executeCommand", payload: "{}" }, { query: "x/y", file: "a.ts" }, { query: "textDocument/rename", file: "a.ts", payload: '{"textDocument":{"uri":"file:///x/.env"}}' }]) {
+  const r = await call({ action: "request", ...input })
+  assert.equal(r?.block, true, JSON.stringify(input))
+  assert.match(r.reason, /lsp request/)
+}
+
+// ---- tool_result: what the result lists or carries ---------------------------------------------------------------
+
+const notice = /opencode\/opencode\.json denies; result withheld/
+{
+  const out = await result("Found 2 reference(s):\n  src/a.ts:3:5\n    foo()\n  src/b.ts:9:1")
+  assert.equal(out, undefined, "a clean result is left as it is")
+  assert.equal(await fire("tool_result", { toolName: "hover", toolCallId: "c", input: {}, content: [{ type: "text", text: "secrets/k.ts:1:1" }], details: {} }, ctx), undefined, "not an lsp result")
+}
+const leaks: Record<string, string> = {
+  definition: "Found 1 definition(s):\n  secrets/k.ts:3:5\n    const KEY = 'x'",
+  "plain reference": "Found 3 reference(s):\n  src/a.ts:1:1\n  ... 1 additional reference(s) shown without context\n  credentials.json:2:2",
+  "absolute location": `Found 1 definition(s):\n  ${process.env.HOME}/.ssh/config:3:5`,
+  "path with a space": "Found 1 definition(s):\n  secrets/my file.ts:3:5",
+  "workspace symbol": "Found 1 symbol(s) matching \"k\":\n  ⬢ KEY (Config) @ secrets/k.ts:3:5",
+  "diagnostic line": "1 error:\n.env:1:1 [error] x",
+  "workspace diagnostics": "Workspace diagnostics (TypeScript):\nsrc/a.ts:1:1 [error] x\nsecrets/k.ts:4:2 [error] y",
+  "edit summary": "Applied rename:\n  Applied 2 edit(s) to credentials.json",
+  "rename_file summary": "Renamed a.ts → b.ts\n  ts: applied 1 edit(s) to secrets/x.ts\n  Renamed a.ts → b.ts",
+  created: "Applied \"fix\":\n  Workspace edit:\n    Created .env",
+  "rename preview": "Rename preview:\n  ts:\n    secrets/x.ts: 2 edits",
+  "preview rename op": "Rename preview:\n  RENAME: a.ts → .env",
+  "preview delete op": "Rename preview:\n  DELETE: .env",
+  "preview create op": "Rename preview:\n  CREATE: .ssh/authorized_keys",
+  "multi-target diagnostics": "✗ secrets/k.ts: 2 errors\n✓ src/a.ts: no issues",
+  "dest of a rename": "Renamed 1 file under pkg → .env",
+}
+for (const [name, text] of Object.entries(leaks)) {
+  const r = await result(text)
+  assert.equal(r?.isError, true, name)
+  assert.match(r.content[0].text, notice, name)
+  assert.doesNotMatch(r.content[0].text, /k\.ts|my file|authorized|\.ssh\/config/, `${name}: the notice names the glob, not the file`)
+  assert.equal(r.content.length, 1, name)
+}
+// details are cut to numbers and booleans, as the other post-checks do
+{
+  const r = await result("  secrets/k.ts:1:1", { action: "definition", success: true, count: 2, request: { file: "secrets/k.ts" }, serverName: "ts" })
+  assert.deepEqual(r.details, { success: true, count: 2 })
+}
+// a result of an unexpected shape passes, never throws
+for (const content of [undefined, [], [{ type: "image" }], "str"]) {
+  assert.equal(await fire("tool_result", { toolName: "lsp", toolCallId: "c", input: {}, content, details: {} }, ctx), undefined)
+}
+// the byte budget holds: a long result is checked in linear work and fails closed past the budget
+{
+  const many = Array.from({ length: 200 }, (_, i) => `  src/f${i}.ts:1:1`).join("\n")
+  assert.equal(await result(many), undefined, "an ordinary long result")
+  const huge = Array.from({ length: 20000 }, (_, i) => `  src/f${i}.ts:1:1`).join("\n")
+  const t0 = Date.now()
+  const r = await result(huge)
+  assert.equal(r?.isError, true)
+  assert.match(r.content[0].text, /has too many or too long paths to check/)
+  assert.ok(Date.now() - t0 < 5000, "bounded work")
+  const wide = await result("  " + "a".repeat(100000) + ":1:1")
+  assert.equal(wide?.isError, true, "a path over PATH_MAX fails closed")
+  const t1 = Date.now()
+  await result(": ".repeat(200000))
+  await result("x:1".repeat(100000))
+  assert.ok(Date.now() - t1 < 5000, "no quadratic scan")
+}
+
+console.log("test_lsp: all assertions passed")
