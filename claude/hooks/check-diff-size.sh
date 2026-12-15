@@ -34,18 +34,28 @@ delivery_cwd "$cmd" "${cdirs[@]}" || cd "$session_dir" || exit 0
 
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
 
-# Same base the receipt gate prefers: an explicit ecomono.reviewBase, else the branch origin/HEAD
-# points to, else origin/master, else master. A stale local master would count merged work.
-base=$(git config --get ecomono.reviewBase 2>/dev/null || true)
-[ -n "$base" ] || base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
-if [ -z "$base" ]; then
-  for ref in origin/master master; do
-    if git rev-parse --verify --quiet "$ref" >/dev/null 2>&1; then base="$ref"; break; fi
-  done
+# Base: the first candidate that resolves to a commit, in this order: ecomono.reviewBase; the
+# @{upstream}, only when it tracks a branch of another name (a parent in a stack: a same-name
+# upstream is the branch's own remote copy, and after merging master in, upstream...HEAD counts the
+# merge's incoming master work); the target of origin/HEAD; origin/master, origin/main, master,
+# main. Each is verified, so a dangling origin/HEAD or a bad reviewBase falls through.
+cur=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+up=""
+if [ -n "$cur" ]; then
+  upname=$(git config --get "branch.$cur.merge" 2>/dev/null || true)
+  [ -n "$upname" ] && [ "${upname#refs/heads/}" != "$cur" ] && up='@{upstream}'
 fi
+cands=("$(git config --get ecomono.reviewBase 2>/dev/null || true)" "$up"
+  "$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+  origin/master origin/main master main)
+base=""
+for ref in "${cands[@]}"; do
+  [ -n "$ref" ] && git rev-parse --verify --quiet "${ref}^{commit}" >/dev/null 2>&1 && { base="$ref"; break; }
+done
 [ -z "$base" ] && exit 0   # no base to compare against -> allow
 
-lines=$(git diff --numstat "${base}...HEAD" 2>/dev/null | awk '{a+=$1; d+=$2} END{print a+d+0}')
+# ecomono: a failing diff (unrelated histories) must not kill the hook: count nothing, stay silent.
+lines=$({ git diff --numstat "${base}...HEAD" 2>/dev/null || true; } | awk '{a+=$1; d+=$2} END{print a+d+0}')
 lines=${lines:-0}
 
 [ "$lines" -le "$THRESHOLD" ] && exit 0
