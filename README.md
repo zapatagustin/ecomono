@@ -186,7 +186,9 @@ there is a model that knows it touched a secret, not a user who approved it. Swi
   it lands as a hard block** and retrying is futile. If a headless job legitimately needs one
   of these paths, set `ECOMONO_ALLOW_SECRET_PATHS=1`.
 - `check-diff-size.sh` and the two "cannot measure" cases of `review-receipt-gate.sh` follow
-  the same rule: `"ask"` in the prompting modes, advisory under `bypassPermissions`. The review
+  the same rule: `"ask"` in the prompting modes, advisory under `bypassPermissions`. A delivery
+  directory `check-diff-size.sh` cannot resolve (`cd "$X" && ...`) is not one of its asks: it
+  silently falls back to the session repo. The review
   gate's `"deny"` (armed repo, no receipt) is unchanged in every mode: a block the model can
   act on is not a prompt.
 
@@ -380,12 +382,13 @@ The gate judges the repository the command delivers from, not the session's. `de
 (sourced by this gate and by the diff-size reminder) follows a leading `cd <path> && ...`,
 `cd <path>; ...` or `pushd <path> && ...` (one bare or quoted path; `~`, `~/x` and relative paths
 resolve against `$HOME` and the session cwd) and every `git -C <path>`. When it cannot, the gate
-refuses (the diff-size reminder falls back to the session repo, never prompting) rather than judge the session repo: a `cd` that is not the first step
-(chained, in a subshell, after `||`), a path with `$`, a backtick, a glob character, a backslash
-or `~user`, a missing directory, and a directory outside a git work tree. Keywords and prefixes
-before the `cd` (`then`, `do`, `time`, `!`, `command`, `builtin`) and a `cd` inside a `bash -c`
-script count as not first; quoted text and heredoc bodies do not. The refusal applies only when
-the session repository is armed; an unarmed one keeps allowing. Not read:
+refuses rather than judge the session repo. The diff-size reminder instead falls back to the
+session repo and never prompts. Cannot resolve: a `cd` that is not the first step (chained, in a
+subshell, after `||`), a path with `$`, a backtick, a glob character, a backslash or `~user`, a
+missing directory, and a directory outside a git work tree. Keywords and prefixes before the `cd`
+(`then`, `do`, `time`, `!`, `command`, `builtin`) and a `cd` inside a `bash -c` script count as
+not first; quoted text and heredoc bodies do not. The refusal applies only when the session
+repository is armed; an unarmed one keeps allowing. Not read:
 `--git-dir`, `--work-tree`, `GIT_DIR=`. Write the `cd` as its own first step.
 
 What the gate catches is a delivery written plainly. `git push`, `git -C path push`, an aliased

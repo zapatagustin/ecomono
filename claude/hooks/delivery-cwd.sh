@@ -1,16 +1,19 @@
 # Sourced by review-receipt-gate.sh and check-diff-size.sh, never run. One place that answers
-# "which repository does this delivery command run in?", so the two gates cannot disagree.
+# "which repository does this delivery command run in?", so both gates resolve it the same way.
 #
 # delivery_cwd <command> [<git -C value> ...]
 #   Moves THIS shell into the directory the delivery runs in and returns 0, or returns 1 with the
-#   reason in DCWD_ERR. A command with no directory change is left where it is (return 0, no cd).
+#   reason in DCWD_ERR when the target cannot be resolved. A command with no directory change is
+#   left where it is (return 0, no cd). What a failure means is each caller's decision: the
+#   receipt gate refuses when the session repo is armed, and the diff-size reminder falls back to
+#   the session repo and judges the size there.
 #
 # What is resolved, mirroring omp's own hoist (tools/shell-tokenize.ts extractLeadingCdTarget):
 # a LEADING `cd <path>` or `pushd <path>` — one path token, bare or quoted — followed by `&&` or
 # `;`; `~` and `~/x` against $HOME; a relative path against the session cwd; then each `git -C`
 # value in order. Anything else that changes directory before the delivery cannot be known from
-# text, and is refused rather than judged in the session repo, which is the wrong repository:
-# a `cd` that is not the first thing (`a && cd x && ...`, a subshell, after `||`), a path with
+# text, and fails to resolve (return 1) rather than being judged in the session repo, which is
+# the wrong repository: a `cd` that is not the first thing (`a && cd x && ...`, a subshell, after `||`), a path with
 # `$`, a backtick, a glob character, a backslash or `~user`, a missing directory, and a
 # directory that is not inside a git work tree.
 #
@@ -25,8 +28,9 @@
 # Caught: a `cd` after a separator, keyword or prefix (`then`, `do`, `time`, `!`, `command`,
 # `builtin`), in a `bash|sh|zsh -c` script, and in a `$(...)` span inside double quotes. Quoted
 # text, `#` comments and heredoc bodies are data, except a heredoc that is the stdin of a shell
-# (`bash <<X`, `sh -s <<X`) or sits inside `bash|sh|zsh -c "$(...)"`, whose body is scanned. A `cd` after the delivery is refused as
-# well (the scan does not know where the delivery sits), costing a retry without it.
+# (`bash <<X`, `sh -s <<X`) or sits inside `bash|sh|zsh -c "$(...)"`, whose body is scanned. A
+# `cd` after the delivery fails to resolve as well (the scan does not know where the delivery
+# sits), costing a retry without it.
 # Upgrade path: enforce in CI, where the party being gated does not control the command.
 # Sets DCWD_S to <text> minus heredoc bodies and quoted strings (each becomes `Q`), so a commit
 # message or PR body that mentions `cd` is not read as one. The quoted script of a `bash|sh|zsh -c`
