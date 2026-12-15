@@ -1039,11 +1039,29 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     { ...settledTool("resolve", { files: [".env"] }), toolName: "lsp" },
   ]
   for (const event of untouched) assert.equal(await fire("tool_result", event, ctx), undefined, JSON.stringify(event))
-  // A non-error settle with no details.sourceResultDetails is a shape the tested omp sends only when the staged tool
-  // returned no details: it passes, and drift() says so once per tool, naming the field. The two below are such results.
+  // drift() fires only for a non-error `apply` that names its staged tool (sourceToolName) yet carries no
+  // sourceResultDetails. A reject with no handler (queueResolveHandler: result null), a "Nothing to reject" result
+  // (resolvePendingAction: details are only {action, reason}) and the `untouched` events above stay silent.
   const shapeDrift = (c: typeof calls) => c.warn.filter((l) => l.includes("unexpected omp shape")).map((l) => /shape, ([\w ]+): details has no (\w+)/.exec(l)?.slice(1).join(" | "))
-  assert.deepEqual(shapeDrift(calls), ["reject tool_result | sourceResultDetails", "resolve tool_result | sourceResultDetails"])
-  assert.equal(calls.warn.length, 2, calls.warn.join("\n"))
+  assert.deepEqual(calls.warn, [])
+  for (const event of [
+    settledTool("reject"),
+    { ...settledTool("reject"), details: { action: "discard", reason: "reason" } },
+    { toolName: "reject", toolCallId: "c", input: { reason: "r" }, content: [{ type: "text", text: "Nothing to reject; no pending action remains." }], details: { action: "discard", reason: "r" }, isError: false },
+  ]) {
+    const q = setup()
+    assert.equal(await q.fire("tool_result", event, q.ctx), undefined)
+    assert.deepEqual(q.calls.warn, [], JSON.stringify(event))
+  }
+  // An apply that names its staged tool but has no sourceResultDetails drifts once, naming the field. A staged tool
+  // whose apply returns no details is itself a normal upstream flow (queueResolveHandler adds the field only when the
+  // result has details) and cannot be told apart, so it warns too: one line, no effect on the result.
+  {
+    const q = setup()
+    assert.equal(await q.fire("tool_result", settledTool("resolve"), q.ctx), undefined)
+    assert.deepEqual(shapeDrift(q.calls), ["resolve tool_result | sourceResultDetails"])
+    assert.equal(q.calls.warn.length, 1, q.calls.warn.join("\n"))
+  }
   // An error result without it (omp threw) stays silent.
   const quiet = setup()
   await quiet.fire("tool_result", { ...settledTool("resolve"), details: undefined, isError: true }, quiet.ctx)
@@ -1083,14 +1101,26 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     const r = await fire("tool_result", event, ctx)
     assert.ok(r === undefined || r.isError !== true, JSON.stringify(event))
   }
-  // A resolve or reject dispatch whose inner has no sourceResultDetails drifts, once per tool, naming the field; a
-  // dispatch that has it, and a grep dispatch (not a settle), stay silent.
-  const bashDrift = calls.warn.filter((l) => l.includes("unexpected omp shape, bash"))
-  assert.equal(bashDrift.length, 1, calls.warn.join("\n"))
-  assert.ok(bashDrift[0].includes("bash reject toolCommands") && bashDrift[0].includes("sourceResultDetails"), bashDrift[0])
-  const bareSettle = { ...bashSettled("resolve"), details: { toolCommands: [{ tool: "resolve", mode: "execute", exitCode: 0, inner: {} }] } }
-  assert.equal(await fire("tool_result", bareSettle, ctx), undefined)
-  assert.equal(calls.warn.filter((l) => l.includes("unexpected omp shape, bash")).length, 2, calls.warn.join("\n"))
+  // Silent: a reject, a "Nothing to reject" inner and a failed dispatch (exitCode 1, or a mode that did not execute)
+  // of an apply, all without sourceResultDetails.
+  const dispatchWarns = async (dispatch: object) => {
+    const q = setup()
+    await q.fire("tool_result", { ...bashSettled("resolve"), details: { toolCommands: [dispatch] } }, q.ctx)
+    return q.calls.warn.filter((l) => l.includes("unexpected omp shape, bash"))
+  }
+  const applyInner = settledTool("resolve").details
+  for (const dispatch of [
+    { tool: "reject", mode: "execute", exitCode: 0, inner: settledTool("reject").details },
+    { tool: "reject", mode: "execute", exitCode: 1, inner: settledTool("reject").details },
+    { tool: "reject", mode: "execute", exitCode: 0, inner: { action: "discard", reason: "r" } },
+    { tool: "resolve", mode: "execute", exitCode: 1, inner: applyInner },
+    { tool: "resolve", mode: "dry-run", exitCode: 0, inner: applyInner },
+    { tool: "resolve", mode: "execute", exitCode: 0, inner: {} },
+  ]) assert.deepEqual(await dispatchWarns(dispatch), [], JSON.stringify(dispatch))
+  // A successful execute dispatch of an apply that names its staged tool and has no sourceResultDetails drifts.
+  const bashDrift = await dispatchWarns({ tool: "resolve", mode: "execute", exitCode: 0, inner: applyInner })
+  assert.equal(bashDrift.length, 1, bashDrift.join("\n"))
+  assert.ok(bashDrift[0].includes("bash resolve toolCommands") && bashDrift[0].includes("sourceResultDetails"), bashDrift[0])
 }
 
 // ---- ast_edit is denied ----------------------------------------------------------------------------------------

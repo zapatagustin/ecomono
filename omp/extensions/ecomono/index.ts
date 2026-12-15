@@ -1273,7 +1273,16 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           const dispatches: any[] = Array.isArray(event.details?.toolCommands) ? event.details.toolCommands : []
           for (const dispatch of dispatches) {
             if (dispatch?.tool !== "resolve" && dispatch?.tool !== "reject") continue
-            if (dispatch.inner?.sourceResultDetails === undefined && event.isError !== true) {
+            // Only an executed, exit-0 dispatch that claims an apply (see the direct branch) is checked.
+            const inner = dispatch.inner
+            if (
+              dispatch.mode === "execute" &&
+              dispatch.exitCode === 0 &&
+              event.isError !== true &&
+              inner?.sourceToolName &&
+              inner.action === "apply" &&
+              inner.sourceResultDetails === undefined
+            ) {
               drift(`bash ${dispatch.tool} toolCommands`, "the dispatch's inner has no sourceResultDetails")
             }
             const listed = listedPaths(dispatch.inner?.sourceResultDetails)
@@ -1297,7 +1306,11 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         // `fileReplacements` and `parseErrors`; its text holds the applied diff lines), which goes through the same deny
         // check as a search result; a match withholds it. Both names are checked.
         if (event?.toolName === "resolve" || event?.toolName === "reject") {
-          if (event.details?.sourceResultDetails === undefined && event.isError !== true) {
+          // Warn only on an apply that names its staged tool yet carries no details to check. A reject with no handler
+          // and "Nothing to reject" omit sourceResultDetails normally (omp: tools/resolve.ts queueResolveHandler,
+          // resolvePendingAction). A staged tool whose apply returns no details does too: a normal flow, not told apart.
+          const d = event.details
+          if (event.isError !== true && d?.sourceToolName && d.action === "apply" && d.sourceResultDetails === undefined) {
             drift(`${event.toolName} tool_result`, "details has no sourceResultDetails")
           }
           const listed = listedPaths(event.details?.sourceResultDetails)
