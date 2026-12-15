@@ -71,8 +71,8 @@ MODE=bypassPermissions check "unresolvable, large session: advisory" 'cd $X && g
 
 # The base is the one the receipt gate prefers (ecomono.reviewBase, origin/HEAD, origin/master,
 # master), never a stale local master. $stale: origin/master moved on by a 401-line commit that
-# local master lacks; feat sits on origin/master, tracks the stale local master, adds 10 lines.
-# Counting against local master would report 411 already-merged-plus-new lines.
+# local master lacks; feat sits on origin/master and adds 10 lines. Counting against the stale
+# local master would report 411 already-merged-plus-new lines.
 orig="$tmp/origin.git"; seed="$tmp/seed"; stale="$tmp/stale"
 git init -q --bare -b master "$orig"
 git init -q -b master "$seed"
@@ -84,11 +84,49 @@ zg() { git -C "$stale" -c user.email=t@t -c user.name=t "$@"; }
 zg fetch -q
 zg checkout -q --no-track -b feat origin/master
 seq 1 10 > "$stale/n.txt"; zg add n.txt; zg commit -q -m small
-zg branch -q --set-upstream-to=master
 check "stale local master: measured against origin/HEAD" 'git push' '^allow$' "$stale"
 zg config ecomono.reviewBase master
 check "ecomono.reviewBase wins over origin/HEAD"         'git push' '^ask:.*411 changed lines' "$stale"
 zg config --unset ecomono.reviewBase
+
+# Base selection, one real repo per case. ug <repo> <git args> runs git in that repo.
+ug() { local r=$1; shift; git -C "$r" -c user.email=t@t -c user.name=t "$@"; }
+mkbase() { # mkbase <dir> <branch>: bare origin, <dir> with origin/<branch> fetched, origin/HEAD unset
+  git init -q --bare -b "$2" "$1.git"; git init -q -b "$2" "$1.seed"
+  : > "$1.seed/f.txt"; ug "$1.seed" add f.txt; ug "$1.seed" commit -q -m base
+  ug "$1.seed" remote add origin "$1.git"; ug "$1.seed" push -q origin "$2"
+  git init -q -b "$2" "$1"; ug "$1" remote add origin "$1.git"; ug "$1" fetch -q origin
+  ug "$1" symbolic-ref --delete refs/remotes/origin/HEAD 2>/dev/null   # newer git sets it on fetch
+  ug "$1" checkout -q --no-track -b feat "origin/$2"
+}
+big401() { seq 1 401 > "$1/b.txt"; ug "$1" add b.txt; ug "$1" commit -q -m big; }
+
+nr="$tmp/norem"; git init -q -b main "$nr"; : > "$nr/f.txt"; ug "$nr" add f.txt; ug "$nr" commit -q -m base
+ug "$nr" checkout -q -b feat; big401 "$nr"
+check "main repo, no remote: warns"                     'git push' '^ask:.*401 changed lines' "$nr"
+
+om="$tmp/origmain"; mkbase "$om" main; big401 "$om"
+check "origin/main, origin/HEAD unset: warns"           'git push' '^ask:.*401 changed lines' "$om"
+ug "$om" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone
+check "dangling origin/HEAD falls through: warns"       'git push' '^ask:.*401 changed lines' "$om"
+ug "$om" config ecomono.reviewBase nope
+check "unresolvable reviewBase falls through: warns"    'git push' '^ask:.*401 changed lines' "$om"
+
+# A pushed branch's @{upstream} is its own remote copy: after merging master in, upstream...HEAD
+# counts the merge's incoming master work (the 463-vs-382 report). origin/master is the base.
+own="$tmp/own"; mkbase "$own" master
+seq 1 10 > "$own/n.txt"; ug "$own" add n.txt; ug "$own" commit -q -m small
+ug "$own" push -q -u origin feat
+seq 1 405 > "$own.seed/m.txt"; ug "$own.seed" add m.txt; ug "$own.seed" commit -q -m merged; ug "$own.seed" push -q origin master
+ug "$own" fetch -q; ug "$own" merge -q --no-edit origin/master
+check "own remote copy as upstream is not the base"     'git push' '^allow$' "$own"
+
+# A stack: the upstream is the parent branch, a different name, so it is the base.
+stk="$tmp/stack"; mkbase "$stk" master
+ug "$stk" checkout -q -b parent; big401 "$stk"
+ug "$stk" checkout -q -b child; seq 1 10 > "$stk/n.txt"; ug "$stk" add n.txt; ug "$stk" commit -q -m small
+ug "$stk" branch -q --set-upstream-to=parent
+check "stacked branch measured against its parent"      'git push' '^allow$' "$stk"
 
 # glab behind a cd is measured in the repository it names, like git push.
 check "glab mr create after cd: big repo"   "cd $big && glab mr create" '^ask:.*401 changed lines'
