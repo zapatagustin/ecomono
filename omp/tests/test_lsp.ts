@@ -22,7 +22,7 @@ for (const action of fileActions) {
   for (const file of [".env", "@.env", "~/.ssh/id_ed25519", "secrets/k.ts", "sub/../credentials.json", '".env"']) {
     const r = await call({ action, file })
     assert.equal(r?.block, true, `${action} ${file}`)
-    assert.match(r.reason, /opencode\/opencode\.json/, `${action} ${file}`)
+    if (action !== "request") assert.match(r.reason, /opencode\/opencode\.json/, `${action} ${file}`)
   }
 }
 assert.equal((await call({ action: "DEFINITION", file: ".env" }))?.block, true, "the action is read in any case, as omp's approval does")
@@ -154,7 +154,9 @@ for (const content of [undefined, [], [{ type: "image" }], "str"]) {
   assert.equal(await result(many), undefined, "an ordinary long result")
   const huge = Array.from({ length: 20000 }, (_, i) => `  src/f${i}.ts:1:1`).join("\n")
   const t0 = Date.now()
-  const r = await result(huge)
+  assert.equal(await result(huge), undefined, "a path of its own is free, as in the search post-check")
+  // a text that is made into thousands of parts is what the budget is for
+  const r = await result("  " + Array.from({ length: 20000 }, (_, i) => `w${i}`).join(" ") + ":1:1")
   assert.equal(r?.isError, true)
   assert.match(r.content[0].text, /has too many or too long paths to check/)
   assert.ok(Date.now() - t0 < 5000, "bounded work")

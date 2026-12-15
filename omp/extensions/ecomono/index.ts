@@ -564,6 +564,36 @@ const listedPaths = (d: any): string[] => {
 }
 
 /**
+ * The path texts of an lsp result. The tool returns text only (`details` holds the request, never a file list), so the
+ * paths are read from the line shapes omp prints them in (omp: lsp/utils.ts formatLocation, formatWorkspaceEdit,
+ * formatSymbolInformation, formatDiagnostic; lsp/edits.ts; lsp/tool.ts rename_file and diagnostics summaries): the text
+ * before a `:line:col`, the text before the first `: ` of a line (`path: 2 edits`, `ok path: no issues`), the rest of a
+ * `CREATE:`, `DELETE:` or `RENAME:` line, and what follows `Applied N edit(s) to`, `Created`, `Deleted` or `Renamed`.
+ * Each is a text deny() splits into words, so a status symbol or an arrow next to the path costs nothing; a line that is
+ * no path costs a charge and nothing else. Every match is anchored at the line start or found by indexOf, so the scan
+ * is linear in the text.
+ */
+const lspPaths = (text: string): string[] => {
+  const out = new Set<string>()
+  for (const raw of text.split("\n")) {
+    const line = raw.trim()
+    const loc = /^(.+?):\d+:\d+/.exec(line)?.[1]
+    if (loc !== undefined) {
+      const at = loc.lastIndexOf(" @ ")
+      out.add(at < 0 ? loc : loc.slice(at + 3))
+    }
+    const colon = line.indexOf(": ")
+    if (colon > 0) {
+      out.add(line.slice(0, colon))
+      if (/^(?:CREATE|DELETE|RENAME)$/.test(line.slice(0, colon))) out.add(line.slice(colon + 2))
+    }
+    const rest = /^(?:.*: )?(?:[Aa]pplied \d+ edit\(s\) to|Created|Deleted|Renamed) (.+)$/.exec(line)?.[1]
+    if (rest !== undefined) out.add(rest)
+  }
+  return [...out]
+}
+
+/**
  * The entries a `read` of a directory can name: omp lists them to depth 2, hidden ones included and .gitignore
  * ignored (omp: tools/read.ts:3898-3926 #readDirectory, workspace-tree.ts:60-72 buildDirectoryTree). Every entry is
  * returned, past omp's 12-entry cap per child directory, so the check over-matches. omp 18.16.0 passes
@@ -1066,6 +1096,49 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
       }
     }
 
+    // The lsp tool (on by default at omp 19.6.1) opens, moves, edits and reads files itself, with no read, write or
+    // edit tool_call: docs/DESIGN.md, omp target > Handler contracts, the lsp op table gives each op's decision.
+    // `file` is the file omp opens (resolveToCwd, lsp/tool.ts), judged like a path tool's, as the whole text, except
+    // diagnostics, whose `file` is a `;` list or a glob (lsp/utils.ts resolveDiagnosticTargets) and is judged as words.
+    // rename_file's destination is `new_name`, next to the source when it holds no separator (tool.ts:775-779), and a
+    // directory moves its content (judged to depth 2, directoryEntries). Ops whose targets only the server knows are
+    // refused when they write: `request` (any method, any uri in `payload`), `rename` unless apply is false, and
+    // `code_actions` with apply. `action` is read in any case, as omp's approval does (tool.ts:372-376).
+    // ecomono: ceilings. (1) rename_file's import rewrites land in files the server names after the call; a
+    // rewrite of a denied file is withheld from the result by the lsp post-check but is already written. (2) A glob in a
+    // diagnostics `file` is judged by the files its result lists, never at the call. Upgrade path: omp's
+    // tools.restrictedFolders, or lsp.enabled false.
+    const lspCall = (input: any, ctx: any) => {
+      const action = typeof input.action === "string" ? input.action.toLowerCase() : ""
+      const refuse = (why: string) => ({ block: true, reason: `Blocked: lsp ${action} ${why}; use the path tools.` })
+      if (action === "request") return refuse("sends any LSP method and payload, whose files this gate cannot see")
+      if (action === "rename" && input.apply !== false) return refuse("writes to files only the language server knows (pass apply: false to preview)")
+      if (action === "code_actions" && input.apply !== undefined && input.apply !== false) return refuse("applies edits to files only the language server knows")
+      const values: Target[] = []
+      if (typeof input.file === "string") values.push(action === "diagnostics" ? input.file : { whole: input.file })
+      let entries: string[] = []
+      if (action === "rename_file" && typeof input.new_name === "string") {
+        const source = typeof input.file === "string" ? ompPath(ctx.cwd, input.file) : undefined
+        const bare = !/[\\/]/.test(input.new_name)
+        values.push({ whole: bare && source !== undefined ? join(dirname(source), input.new_name) : input.new_name })
+        try {
+          if (source !== undefined && lstatSync(source).isDirectory()) entries = directoryEntries(source)
+        } catch {} // no such source: omp reports it
+      }
+      const hit = deny(ctx, values) ?? (entries.length > 0 ? deny(ctx, entries, true) : undefined)
+      if (!hit) return undefined
+      return {
+        block: true,
+        reason: explain(
+          "lsp",
+          values,
+          hit,
+          `Blocked: lsp ${LIMIT}.`,
+          `Blocked: lsp ${action} "${hit.value}" is denied by "${hit.glob}" in opencode/opencode.json (permission.read), which this omp extension enforces for the lsp tool.`,
+        ),
+      }
+    }
+
     // Every item with an agent goes through the judge gate; the script alone knows which agents are judges,
     // so there is no list of judge names here. The prompt is rebuilt from the two fields omp hands the child as
     // text: the batch `context` (its subagent system prompt, omp: task/executor.ts:5028,6118) and the item's
@@ -1189,6 +1262,7 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         if (tool === "github" && (input.op === "pr_create" || input.op === "pr_push")) return deliveryCall(input, ctx)
         if (tool === "gitlab" && (input.op === "mr_create" || input.op === "mr_push")) return deliveryCall(input, ctx)
         if (PATH_TOOLS.has(tool)) return pathCall(tool, input, ctx)
+        if (tool === "lsp") return lspCall(input, ctx)
         if (tool === "task") return taskCall(input, ctx)
         if (typeof tool === "string" && tool.startsWith(MEMORY_TOOL)) return memoryCall(tool, ctx)
         return undefined
@@ -1389,6 +1463,25 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
               `ecomono: ${event.toolName} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Narrow \`path\` or the pattern so the result lists no file that glob matches.`,
             ),
             d,
+          )
+        }
+        // lsp post-check: the result is text only, so the paths it lists are read from its line shapes (lspPaths) and
+        // judged as a search result's are; a match withholds the whole result, `details` cut. Ceiling: a path in a
+        // shape lspPaths does not know, hover text, and a location the server prints without `:line:col` pass.
+        if (event?.toolName === "lsp") {
+          const texts = (Array.isArray(event.content) ? event.content : []).flatMap((c: any) => (c?.type === "text" && typeof c.text === "string" ? [c.text] : []))
+          const listed = texts.flatMap(lspPaths)
+          const hit = deny(ctx, listed, true)
+          if (!hit) return undefined
+          return withheld(
+            explain(
+              "lsp",
+              listed,
+              hit,
+              `ecomono: lsp result ${LIMIT}; result withheld. Narrow \`file\`.`,
+              `ecomono: lsp listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Narrow \`file\` so the result lists no file that glob matches.`,
+            ),
+            event.details,
           )
         }
         // shellMinimizer: coexist, not disabled. omp's minimizer (setting shellMinimizer.enabled, on by default at
