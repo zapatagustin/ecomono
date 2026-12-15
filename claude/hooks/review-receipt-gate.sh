@@ -180,7 +180,7 @@ norm=${norm//\'/}
 # `git push|tee log` tokenise as `push;` and `push|tee` — neither equals `push`. That was a
 # regression against the substring match this scan replaced: it caught them, and one-liners
 # glue `;` and `|` to the preceding word constantly.
-norm=$(printf '%s' "$norm" | sed 's/[;&|()<>]/ & /g')
+norm=$(printf '%s' "$norm" | sed 's/[;&|()<>`]/ & /g')
 
 # Find a delivery by TOKEN, not by substring. `git push` as contiguous text misses
 # `git -C path push`, `git -c user.email=x push`, `git --no-pager push` and

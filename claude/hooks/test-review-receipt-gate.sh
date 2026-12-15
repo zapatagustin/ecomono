@@ -717,6 +717,18 @@ for f in \
   "bash -lc 'cd $other && gh pr create --fill'"; do
   check "refused: ${f:0:50}" "$f" '^deny:.*cannot resolve'
 done
+echo "-- a comment, \$'..', or a command substitution inside double quotes must not hide a cd"
+nl=$'\n'
+for f in \
+  "echo hi # don't${nl}cd $other && git push" \
+  "# don't${nl}cd $other && git push" \
+  "echo \$'\\''; cd $other && git push; echo \$'\\''" \
+  "echo \"\$(cd $other; git push)\"" \
+  "echo \"\`cd $other; git push\`\"" \
+  "bash -c \"\$(cat <<'X'${nl}cd $other; git push${nl}X${nl})\""; do
+  check "refused: ${f:0:40}" "$f" '^deny:.*cannot resolve'
+done
+check "a comment with an apostrophe, no cd: judged normally" "echo hi # don't${nl}git push" '^allow$'
 echo "-- text that merely mentions cd is not a cd, and an unresolvable target only bites in an armed repo"
 # $unarmed never armed review mode: at baseline every one of these exited 0. $other is armed with no
 # receipt, so the same lines must still be refused there (by the receipt or by the unresolvable target).
