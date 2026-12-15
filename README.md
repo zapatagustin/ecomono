@@ -378,7 +378,7 @@ confining it to one command needs a shell parser, and every attempt with string 
 refused ordinary quoted arguments while still missing shapes. The match is textual, so write it
 exactly as shown: a quoted `='1'`, or another assignment ahead of it, is not recognised.
 
-The gate judges the repository the command delivers from, not the session's. `delivery-cwd.sh`
+The gate judges the repository the delivery (`git push`, `gh pr create`, `glab mr create` or its `glab mr new` alias) runs from, not the session's. `delivery-cwd.sh`
 (sourced by this gate and by the diff-size reminder) follows a leading `cd <path> && ...`,
 `cd <path>; ...` or `pushd <path> && ...` (one bare or quoted path; `~`, `~/x` and relative paths
 resolve against `$HOME` and the session cwd) and every `git -C <path>`. When it cannot, the gate
