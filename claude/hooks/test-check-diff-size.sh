@@ -56,6 +56,11 @@ check "large session, git -C small repo"       "git -C $repo push"             '
 check "variable target asks, not session repo" 'cd $X && git push'             '^ask:.*cannot resolve'
 check "non-leading cd asks"                    "echo hi && cd $big && git push" '^ask:.*cannot resolve'
 check "cd into a non-repo asks"                "cd $tmp && git push"           '^ask:.*cannot resolve'
+for f in "if true; then cd $big; git push; fi" "time cd $big && git push" "command cd $big && git push" \
+  "bash -c 'cd $big && git push'" "sh -c \"cd $big; git push\""; do
+  check "refused: ${f:0:40}" "$f" '^ask:.*cannot resolve'
+done
+check "cd mentioned in a quoted message is not a cd" "git commit -m 'a; cd b' && git push" '^allow$'
 MODE=bypassPermissions check "unresolvable is advisory under bypass" 'cd $X && git push' '^advisory:.*cannot resolve'
 
 exit $fail

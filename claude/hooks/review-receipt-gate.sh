@@ -237,8 +237,14 @@ done
 # judging the session repo instead is how an unreviewed push rode on a reviewed session. A command
 # that is only a possible delivery (an alias candidate) is not worth a refusal: it stands down.
 [ -n "$delivery" ] || cdirs=()
+session_dir=$PWD
 if ! delivery_cwd "$joined" "${cdirs[@]}"; then
   [ -n "$delivery" ] || exit 0
+  # Review mode is off by default: with the target unknown, only an armed SESSION repo is refused.
+  # An unarmed one keeps the baseline (allow), so a `cd "$X" && ...` cannot lock out a user who
+  # never armed anything.
+  cd "$session_dir" || exit 0
+  sgit=$(git rev-parse --git-common-dir 2>/dev/null) && sgit=$(cd "$sgit" 2>/dev/null && pwd) && [ -f "$sgit/ecomono/review-mode" ] || exit 0
   reason="Refusing this delivery: this gate cannot resolve which repository it runs from, so it cannot look for a receipt. $DCWD_ERR
 
 Run it from the repository itself: \`cd <path>\` as its own earlier command, then the delivery, or a literal \`git -C <path>\`. If the gate is wrong, ask the user to re-run it as \`ECOMONO_ALLOW_UNREVIEWED_PUSH=1 <command>\`."

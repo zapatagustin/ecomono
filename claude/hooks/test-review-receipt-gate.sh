@@ -704,6 +704,35 @@ check "cd with || is not a hoist"                        "cd $other || exit 1; g
 check "cd into a missing directory"                      "cd $tmproot/nope && git push"     '^deny:.*cannot resolve'
 check "cd into a directory that is not a repo"           "cd $tmproot/plain && git push"    '^deny:.*cannot resolve'
 MODE=bypassPermissions check "unresolvable still denies under bypassPermissions" 'cd $X && git push' '^deny:'
+echo "-- shell keywords and prefixes before cd, and a cd inside a bash -c script, are not leading"
+for f in \
+  "if true; then cd $other; git push; fi" \
+  "for d in $other; do cd \$d && git push; done" \
+  "time cd $other && git push" \
+  "! cd $other && git push" \
+  "command cd $other && git push" \
+  "builtin cd $other && git push" \
+  "bash -c 'cd $other && git push'" \
+  "sh -c \"cd $other; git push\"" \
+  "bash -lc 'cd $other && gh pr create --fill'"; do
+  check "refused: ${f:0:50}" "$f" '^deny:.*cannot resolve'
+done
+echo "-- text that merely mentions cd is not a cd, and an unresolvable target only bites in an armed repo"
+# $unarmed never armed review mode: at baseline every one of these exited 0. $other is armed with no
+# receipt, so the same lines must still be refused there (by the receipt or by the unresolvable target).
+unarmed="$tmproot/unarmed"; mkfeat "$unarmed"; rm -f "$unarmed/.git/ecomono/review-mode"
+nl=$'\n'
+while IFS='|' read -r label cmd want; do
+  cmd=${cmd//@@/$nl}
+  check "unarmed allows: $label" "$cmd" '^allow$' "$unarmed"
+  check "armed refuses:  $label" "$cmd" "$want" "$other"
+done <<EOF
+cd inside a quoted commit message|git commit -m 'a; cd b' && git push|^deny:.*no review receipt
+cd line in a heredoc body|git commit -F - <<'EOT'@@fix@@cd foo@@EOT@@git push|^deny:.*no review receipt
+cd line in a quoted PR body|gh pr create --body "x@@cd foo@@y"|^deny:.*no review receipt
+variable target|cd "\$REPO" && git push|^deny:.*cannot resolve
+target is not a repo|cd $tmproot/plain && gh pr create -R o/r|^deny:.*cannot resolve
+EOF
 
 echo
 if [ "$fail" -eq 0 ]; then echo "review-receipt-gate: all cases passed"; fi

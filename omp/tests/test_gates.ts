@@ -498,14 +498,15 @@ while [ "$(ls "${d}" | wc -l)" -lt ${n} ] && [ $i -lt 100 ]; do sleep 0.05; i=$(
 
     // omp hoists a leading `cd X &&` into the working directory, so the gates judge X, not ctx.cwd: a delivery
     // from an armed repo is refused from an unarmed session, and one from an unarmed repo is not refused from
-    // an armed session. A target the gate cannot resolve statically is refused, never judged in the session repo.
+    // an armed session. A target the gate cannot resolve statically is refused from an armed session (an unarmed
+    // one keeps the baseline), never judged in the session repo.
     const armedDir = repoWith(true)
     const offDir = repoWith(false)
     const rc = await off.fire("tool_call", bash(`cd ${armedDir} && git push`), off.ctx)
     assert.equal(rc?.block, true)
     assert.match(rc.reason, /Review mode is armed/)
     assert.equal(await armed.fire("tool_call", bash(`cd ${offDir} && git push`), armed.ctx), undefined)
-    const ru = await off.fire("tool_call", bash("cd $SOMEWHERE && git push"), off.ctx)
+    const ru = await armed.fire("tool_call", bash("cd $SOMEWHERE && git push"), armed.ctx)
     assert.equal(ru?.block, true)
     assert.match(ru.reason, /cannot resolve/)
 

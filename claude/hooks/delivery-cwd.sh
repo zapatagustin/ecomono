@@ -17,6 +17,41 @@
 # ecomono: `--git-dir`, `--work-tree`, `GIT_DIR=` and `builtin cd` are not read; they still
 # judge the directory the gate resolved. A `cd` after the delivery is also refused (the scan does
 # not know where the delivery sits), costing a retry without it.
+# Sets DCWD_S to <text> minus heredoc bodies and quoted strings (each becomes `Q`), so a commit
+# message or PR body that mentions `cd` is not read as one. The quoted script of a `bash|sh|zsh -c`
+# is the exception: it is kept, between `;`, because that is a command line.
+_dcwd_scannable() {
+  local t line out="" here="" ind="" i ch q body n l
+  local hre="(^|[^<])<<(-?)[[:space:]]*(['\"]?)([[:alnum:]_]+)\\3"
+  local sre='(^|[^[:alnum:]_./-])(bash|sh|zsh|dash|ksh)([[:space:]]+-[[:alnum:]-]+)*[[:space:]]+-[[:alnum:]]*c[[:space:]]+$'
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ -n "$here" ]; then
+      l=$line
+      [ -n "$ind" ] && l=${l#"${l%%[!	]*}"}   # <<- strips leading tabs (a literal tab in the class)
+      [ "$l" = "$here" ] && here=""
+      continue
+    fi
+    out+=$line$'\n'
+    [[ $line =~ $hre ]] && { ind=${BASH_REMATCH[2]}; here=${BASH_REMATCH[4]}; }
+  done <<< "$1"
+  t=$out out="" n=${#t}
+  for ((i = 0; i < n; i++)); do
+    ch=${t:i:1}
+    case $ch in
+      \\) out+=${t:i:2}; i=$((i + 1)) ;;
+      \'|\")
+        q=$ch body=""; i=$((i + 1))
+        while [ "$i" -lt "$n" ] && [ "${t:i:1}" != "$q" ]; do
+          if [ "$q" = '"' ] && [ "${t:i:1}" = '\' ]; then body+=${t:i:2}; i=$((i + 2)); continue; fi
+          body+=${t:i:1}; i=$((i + 1))
+        done
+        if [[ $out =~ $sre ]]; then out+=";$body;"; else out+=Q; fi ;;
+      *) out+=$ch ;;
+    esac
+  done
+  DCWD_S=$out
+}
+
 delivery_cwd() {
   local cmd=$1 s rest t d applied=""
   shift
@@ -36,8 +71,12 @@ delivery_cwd() {
     cd -- "$t" 2>/dev/null || { DCWD_ERR="\`cd $t\`: the directory does not exist."; return 1; }
     applied=1
   fi
-  local re2=$'(^|[;&|({]|\n)[[:space:]]*(cd|pushd)([[:space:]]|$)'
-  if [[ $rest =~ $re2 ]]; then
+  # A cd in command position: after a separator, then any shell keywords or prefixes (`then cd`,
+  # `do cd`, `time cd`, `! cd`, `command cd`, `builtin cd`). Quoted strings and heredoc bodies are
+  # data and are dropped first, except the script of a `bash -c`.
+  local re2=$'(^|[;&|({]|\n)[[:space:]]*((if|then|else|elif|do|while|until|time|command|builtin|exec|!|-p)[[:space:]]+)*(cd|pushd)([[:space:]]|$)'
+  _dcwd_scannable "$rest"
+  if [[ $DCWD_S =~ $re2 ]]; then
     DCWD_ERR="the command changes directory somewhere other than as its first step (\`cd <path> && ...\`), so the repository it delivers from cannot be resolved statically."
     return 1
   fi

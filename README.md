@@ -382,9 +382,11 @@ The gate judges the repository the command delivers from, not the session's. `de
 resolve against `$HOME` and the session cwd) and every `git -C <path>`. When it cannot, the gate
 refuses (the reminder asks) rather than judge the session repo: a `cd` that is not the first step
 (chained, in a subshell, after `||`), a path with `$`, a backtick, a glob character, a backslash
-or `~user`, a missing directory, and a directory outside a git work tree. Not read:
-`--git-dir`, `--work-tree`, `GIT_DIR=`. The refusal applies whether or not review mode is armed,
-because the target repo is the thing that is unknown; write the `cd` as its own first step.
+or `~user`, a missing directory, and a directory outside a git work tree. Keywords and prefixes
+before the `cd` (`then`, `do`, `time`, `!`, `command`, `builtin`) and a `cd` inside a `bash -c`
+script count as not first; quoted text and heredoc bodies do not. The refusal applies only when
+the session repository is armed; an unarmed one keeps allowing. Not read:
+`--git-dir`, `--work-tree`, `GIT_DIR=`. Write the `cd` as its own first step.
 
 What the gate catches is a delivery written plainly. `git push`, `git -C path push`, an aliased
 `git p` (chains included), `gh pr create` — those are refused without a receipt.
