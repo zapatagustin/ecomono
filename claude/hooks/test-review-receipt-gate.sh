@@ -125,7 +125,18 @@ check "glab -R"                    'glab -R group/repo mr create --fill' '^deny:
 check "glab with a semicolon"      'glab mr create;'             '^deny:'
 check "glab under env"             'env GITLAB_HOST=x glab mr create --fill' '^deny:'
 check "glab under command"         'command glab mr create --fill' '^deny:'
-check "glab after cd"              'cd /some/repo && glab mr create --fill' '^deny:'
+# Real repos on both sides, so the verdict comes from the repo the cd names, not from a refusal of
+# an unresolvable path. $repo (the session) is armed here with no receipt.
+unarmed="$tmproot/unarmed"; armed2="$tmproot/armed2"
+for r in "$unarmed" "$armed2"; do
+  mkdir -p "$r"; git -C "$r" init -q -b master
+  git_c "$r" commit -q --allow-empty -m base
+  git -C "$r" checkout -q -b work
+  printf 'x\n' > "$r/f.txt"; git -C "$r" add f.txt; git_c "$r" commit -q -m change
+done
+mkdir -p "$armed2/.git/ecomono/receipts"; : > "$armed2/.git/ecomono/review-mode"
+check "glab after cd into an unarmed repo, armed session" "cd $unarmed && glab mr create --fill" '^allow$'
+check "glab after cd into an armed repo, unarmed session" "cd $armed2 && glab mr create --fill" '^deny:.*no review receipt' "$unarmed"
 check "glab mr list is not a delivery" 'glab mr list'            '^allow$'
 check "glab mr view is not a delivery" 'glab mr view 3'          '^allow$'
 check "an absolute program path"   '/usr/bin/git push'           '^deny:'

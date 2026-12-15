@@ -238,8 +238,9 @@ done
 [ -n "$delivery" ] || [ -n "$pending" ] || exit 0
 
 # Judge the repository the command delivers from, not the session's: `cd X && <delivery>` and
-# `git -C X push` run in X. A directory that cannot be resolved from the text is refused outright;
-# judging the session repo instead is how an unreviewed push rode on a reviewed session. A command
+# `git -C X push` run in X. A directory that cannot be resolved from the text is refused when a
+# delivery is detected and the session repo is armed; judging the session repo instead is how an
+# unreviewed push rode on a reviewed session. A command
 # that is only a possible delivery (an alias candidate) is not worth a refusal: it stands down.
 [ -n "$delivery" ] || cdirs=()
 session_dir=$PWD
