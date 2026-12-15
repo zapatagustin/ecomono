@@ -1625,7 +1625,7 @@ and then designed away, which put the receipt out of reach of the one thing that
 enforce it.
 
 **Both halves now exist.** `ecomono-judgment` writes the verdict twice, and
-`claude/hooks/review-receipt-gate.sh` reads the file copy on `git push` and `gh pr create`.
+`claude/hooks/review-receipt-gate.sh` reads the file copy on `git push`, `gh pr create` and `glab mr create`.
 
 The file is `$(git rev-parse --git-common-dir)/ecomono/receipts/{subject-hash}`, first line
 the verdict token alone, so the gate reads one line and refuses on anything but `APPROVED` —
