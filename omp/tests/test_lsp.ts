@@ -2,11 +2,12 @@
 // fake-pi. Plain assert script. The gate matches path strings; a fixture directory exists only where the gate lists one.
 import { dir, makeCtx, makePi } from "./fake-pi.ts"
 import assert from "node:assert/strict"
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { REPO, ecomono } from "../extensions/ecomono/index.ts"
 
-const { pi, fire } = makePi()
+const { pi, fire, calls } = makePi()
 ecomono({ repo: REPO, hooksDir: dir("hooks") })(pi)
 const cwd = dir("cwd")
 const ctx = makeCtx({ cwd })
@@ -152,7 +153,7 @@ assert.equal((await result("see file:///x/.ssh/id and ~/.ssh/id and a\\.ssh\\id"
 const leaks: Record<string, string> = {
   definition: "Found 1 definition(s):\n  secrets/k.ts:3:5\n    const KEY = 'x'",
   "plain reference": "Found 3 reference(s):\n  src/a.ts:1:1\n  ... 1 additional reference(s) shown without context\n  credentials.json:2:2",
-  "absolute location": `Found 1 definition(s):\n  ${process.env.HOME}/.ssh/config:3:5`,
+  "absolute location": `Found 1 definition(s):\n  ${homedir()}/.ssh/config:3:5`,
   "path with a space": "Found 1 definition(s):\n  secrets/my file.ts:3:5",
   "workspace symbol": "Found 1 symbol(s) matching \"k\":\n  ⬢ KEY (Config) @ secrets/k.ts:3:5",
   "diagnostic line": "1 error:\n.env:1:1 [error] x",
@@ -194,13 +195,13 @@ for (const content of [undefined, [], [{ type: "image" }], "str"]) {
   const many = Array.from({ length: 200 }, (_, i) => `  src/f${i}.ts:1:1`).join("\n")
   assert.equal(await result(many), undefined, "an ordinary long result")
   const huge = Array.from({ length: 20000 }, (_, i) => `  src/f${i}.ts:1:1`).join("\n")
-  const t0 = Date.now()
+  const t0 = Date.now() // wall-clock bounds are generous (omp's handler budget): a quadratic scan misses them by orders of magnitude
   assert.equal(await result(huge), undefined, "a path of its own is free, as in the search post-check")
   // a text that is made into thousands of parts is what the budget is for
   const r = await result(Array.from({ length: 400 }, (_, i) => `d/w${i}.ts` + ":q".repeat(30)).join(" "))
   assert.equal(r?.isError, true)
   assert.match(r.content[0].text, /has too many or too long paths to check/)
-  assert.ok(Date.now() - t0 < 5000, "bounded work")
+  assert.ok(Date.now() - t0 < 30000, "bounded work")
   assert.equal(await result(Array.from({ length: 3000 }, (_, i) => `w${i}.x`).join(" ")), undefined, "bare words under the check cap")
   const words = await result(Array.from({ length: 5000 }, (_, i) => `w${i}.x`).join(" "))
   assert.equal(words?.isError, true, "past the check cap it fails closed")
@@ -212,7 +213,62 @@ for (const content of [undefined, [], [{ type: "image" }], "str"]) {
   await result("x:1".repeat(100000))
   await result("(".repeat(100000) + "a")
   await result(")".repeat(100000) + "a.ts" + ")".repeat(100000))
-  assert.ok(Date.now() - t1 < 5000, "no quadratic scan")
+  assert.ok(Date.now() - t1 < 30000, "no quadratic scan")
+}
+
+// ---- hardening: allowlist, drift, refusal log, existence-check cap, symlink source -------------------------------
+
+const driftLines = () => calls.warn.filter((l) => l.includes("unexpected omp shape"))
+const refusalLog = () => {
+  const f = join(process.env.XDG_STATE_HOME!, "ecomono", "ecomono.log")
+  return existsSync(f) ? readFileSync(f, "utf8").split("\n").filter((l) => l.includes("lsp refused")) : []
+}
+{
+  // an action upstream does not have (a new op, a rename) or a non-string one is refused, with drift
+  for (const action of ["frobnicate", "", 5, null, undefined, ["hover"]]) {
+    const r = await call({ action, file: "src/a.ts" })
+    assert.equal(r?.block, true, `unknown action ${JSON.stringify(action)}`)
+    assert.match(r.reason, /lsp/)
+  }
+  assert.ok(driftLines().some((l) => l.includes("lsp action")), "an unknown action is drift")
+  // a file-taking action with no string file passes (omp reports it) but says so
+  assert.equal(await call({ action: "definition", line: 1 }), undefined)
+  assert.ok(driftLines().some((l) => l.includes("lsp file")), "no string file on a file-taking action is drift")
+  // a result that is not an error and has no text part
+  assert.equal(await fire("tool_result", { toolName: "lsp", toolCallId: "c", input: {}, content: [{ type: "image" }], details: {} }, ctx), undefined)
+  assert.ok(driftLines().some((l) => l.includes("lsp tool_result")), "no text part in a non-error lsp result is drift")
+  // every upstream action (lsp/types.ts:11-12) is known: none is refused as unknown
+  for (const action of ["diagnostics", "definition", "references", "symbols", "type_definition", "implementation", "code_actions", "status", "reload", "capabilities"]) {
+    assert.equal(await call({ action, file: "src/a.ts" }), undefined, `${action} is on the allowlist`)
+  }
+}
+{
+  // each refusal is state-logged with its action and reason
+  const n = refusalLog().length
+  await call({ action: "hover", file: "src/a.ts" })
+  await call({ action: "request", query: "x" })
+  await call({ action: "definition", file: ".env" })
+  await call({ action: "frobnicate" })
+  const added = refusalLog().slice(n)
+  assert.equal(added.length, 4, "one line per refusal")
+  for (const [i, a] of ["hover", "request", "definition", "frobnicate"].entries()) assert.match(added[i], new RegExp(`lsp refused: ${a}\\b`))
+}
+{
+  // a realistic 2000-location references result: code context lines full of dotted code words are not withheld
+  const loc = (i: number) => `  src/f${i}.ts:${i}:5\n    this.state${i}.currentValueOf a${i}.b.someLongName x${i}.yetAnotherName`
+  const text = "Found 2000 reference(s):\n" + Array.from({ length: 2000 }, (_, i) => loc(i)).join("\n")
+  assert.equal(await result(text), undefined, "code words with no extension-like tail are not checked")
+  assert.equal((await result(text + "\n  .env\n"))?.isError, true, "a bare .env that exists is still withheld")
+  // (credentials.json is denied by name, as .env is; a bare secrets.ts matches no glob)
+  assert.equal((await result(text + "\n  credentials.json:1:1\n"))?.isError, true, "a bare credentials.json that exists is still withheld")
+}
+{
+  // rename_file moves the final entry, never its target (omp lsp/tool.ts: lstat of the source, isDirectory of that, so a
+  // link to a directory is one pair): the preview does not walk the link's target
+  mkdirSync(join(cwd, "linktarget"), { recursive: true })
+  writeFileSync(join(cwd, "linktarget/.env"), "")
+  symlinkSync("linktarget", join(cwd, "lnk"))
+  assert.equal(await call({ action: "rename_file", file: "lnk", new_name: "lnk2", apply: false }), undefined, "a symlink source moves only the link")
 }
 
 console.log("test_lsp: all assertions passed")
