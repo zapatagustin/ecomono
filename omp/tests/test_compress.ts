@@ -16,7 +16,8 @@ const statsLines = () => (existsSync(statsFile) ? readFileSync(statsFile, "utf8"
 
 const bigBody = Array.from({ length: 2000 }, (_, i) => `line ${i + 1}`).join("\n")
 // What omp 19.6.1 appends after a bash body (omp: tools/bash.ts, tools/details/bash.ts, tools/output-meta-format.ts,
-// exec/bash-executor.ts): the spill, the minimizer footer, the fork-shell and cwd notices, the clamp and the exit code.
+// exec/bash-executor.ts): the spill, the minimizer footer, the fork-shell and cwd notices, the clamp, the background,
+// service and worktree notices of tools/bash.ts (pendingNotices, formatBackgroundNotice) and the exit code.
 const NOTICE = [
   "",
   "[took 2.10s]",
@@ -32,6 +33,13 @@ const NOTICE = [
   "[timed out after 5s]",
   "[missing exit status]",
   "[aborted]",
+  "[backgrounded as bg_1 (auto), deadline 300s total; result arrives as follow-up; never poll]",
+  "[timeout ignored: use ready.timeout]",
+  "[ready ignored: needs log or port]",
+  "[ready ignored: needs name]",
+  "[dropped stray `\\` after `<<EOF &&`]",
+  "[ran as `omp worktree add`: CoW clone without .git or untracked .env]",
+  "[pty unavailable; ran without]",
   "",
   "[exit code 1]",
 ].join("\n")

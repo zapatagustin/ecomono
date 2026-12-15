@@ -1204,7 +1204,18 @@ typing. Changed upstream, and handled here:
   `parseSqliteSelectorBoundaryCandidates` (a SQLite file with any name, recognised by its header, ends at every `:` or
   `?`), which the old cut missed when the selector held a `/`. `pathParts` now also cuts the raw text at each `:` and `?`
   before resolving, which also closes `agent.db:t:a/../b` (a `..` in the key collapsed into the path; present since omp
-  18). `ast-grep.ts` still sets `details.fileMatches` from every file of the result (now at `:316`, was `:385`);
+  18). The cuts, the `;`/`,`/whitespace parts, the decoded JSON-array entries and the candidates of each part all cost a
+  resolve, a realpath and a glob match in the synchronous handler, and the cost of one grows with its component count,
+  so a per-text cap on cuts did not bound it (1000 `paths` entries of 64 cuts, 64 cuts between 1000-component segments
+  and a colon-free 1 MB `;` list each ran for seconds to a minute). One budget per `deny()` call now covers them: at most
+  256 units (a part or a candidate) across all values, and a text over 4096 bytes (PATH_MAX, which the OS cannot open)
+  counts as exceeding it. Exceeding it is a `limit` hit, fail closed, never a dropped cut (a dropped cut could hide a
+  real boundary), made while the parts are generated so the work before it stays linear in the input. Only model-supplied
+  text (the path tools, task mentions, `sourceSession`) gets the 256; omp's own result lists, a directory read's tens of
+  thousands of entries included, are checked without the count and with PATH_MAX. `realish` bisects for the longest
+  resolvable head instead of walking up one component at a time. Measured on the desktop through the handler, every shape
+  above fails closed in under 15 ms, and the worst allowed call (120 entries of 3900 bytes) takes about 250 ms.
+  `ast-grep.ts` still sets `details.fileMatches` from every file of the result (now at `:316`, was `:385`);
   `extractFileMentions` differs only in skipping an `@s:` namespace mention, which the extension still checks.
 - Notices: the bash result's trailing lines are now bracketed (`[took 1.23s]`, `[exit code N]`, `[timed out after Ns]`,
   `[shell busy; state not kept]`, ...), the spill link is `local://N.log`, and the minimizer adds two footer lines;

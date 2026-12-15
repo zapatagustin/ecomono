@@ -900,9 +900,10 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
 // ---- the result of xd://resolve and xd://reject --------------------------------------------------------------
 
 {
-  // ast_edit only stages its edits; a write to xd://resolve applies the newest staged preview and a write to
-  // xd://reject discards it. The apply is the documented write ceiling, so neither write is refused, a withheld
-  // preview's included. What the model would see is withheld instead: the write result carries the source tool's own
+  // Inert on omp 19, kept like the check in index.ts: omp 18's ast_edit staged its edits and a write to xd://resolve
+  // applied the newest preview (xd:// is gone since omp 19.1, and ast_edit is now denied at tool_call). A custom tool's
+  // staged preview could still be settled this way on omp 18, so neither write is refused, a withheld preview's
+  // included. What the model would see is withheld instead: the write result carries the source tool's own
   // apply or reject result under details.xdev.inner.sourceResultDetails (tools/resolve.ts runResolveInvocation), and
   // one that lists a denied file is cut like a search result.
   const { fire, calls, ctx } = setup()
@@ -1086,10 +1087,83 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
   // A bash-hosted ast_edit runs through ExtensionToolWrapper, which fires tool_call (the same deny): nothing to add here.
   // Other path tools are untouched.
   assert.equal(await fire("tool_call", call("ast_grep", { path: "src/a.ts" }), ctx), undefined)
-  // The check is linear on a hostile line.
-  const t0 = performance.now()
-  await fire("tool_call", bashCmd('"$('.repeat(6700)), ctx)
-  assert.ok(performance.now() - t0 < 1000, `hostile line took ${performance.now() - t0} ms`)
+  // Denied before the non-object input guard: a malformed input does not reach the call, and omp denies by name.
+  for (const input of [null, undefined, "x", 3]) assert.equal((await fire("tool_call", call("ast_edit", input), ctx))?.block, true, String(input))
+}
+
+// ---- one budget per deny() call: at most 256 candidates, none over 4096 bytes ----------------------------------------
+// Each hostile shape below went through the real handler for seconds to minutes before the budget (the cost is
+// candidates x resolve + realpath + glob, growing with the component count); each must now fail closed, fast.
+
+{
+  const { fire, ctx } = setup()
+  const LIMIT = /^Blocked: \w+ has too many or too long paths to check\.$/
+  const hostile: [string, string, unknown][] = [
+    ["grep paths: 1000 entries of 64 colons", "grep", { paths: Array(1000).fill("a:".repeat(64)) }],
+    ["grep path: a JSON array string whose entries use `:`", "grep", { path: JSON.stringify(Array(1000).fill("a:b:c")) }],
+    ["read path: 64 cuts between 1000-component segments", "read", { path: Array(64).fill("a/".repeat(1000)).join(":") }],
+    ["read path: a colon-free `;` list, 1 MB", "read", { path: "a/b;".repeat(250_000) }],
+    ["read path: 1 MB of `a:`", "read", { path: "a:".repeat(500_000) }],
+    ["read path: 8 KB of `a?`", "read", { path: "a?".repeat(4000) }],
+    ["read path: 257 candidates", "read", { path: Array(257).fill("a").map((s, i) => s + i).join(";") }],
+    ["read path: one candidate over 4096 bytes", "read", { path: "a".repeat(4097) }],
+    ["read path: a multi-byte candidate over 4096 bytes", "read", { path: "\u00e9".repeat(2049) }],
+    ["glob paths: 300 entries", "glob", { paths: Array.from({ length: 300 }, (_, i) => `d${i}`) }],
+  ]
+  for (const [label, tool, input] of hostile) {
+    const t0 = performance.now()
+    const r = await fire("tool_call", call(tool, input), ctx)
+    const ms = performance.now() - t0
+    assert.equal(r?.block, true, label)
+    assert.match(r.reason, LIMIT, label)
+    assert.ok(!r.reason.includes("denied by"), label)
+    assert.ok(ms < 1000, `${label} took ${ms} ms`)
+  }
+  // Ordinary work is allowed: a plain read, a sqlite selector, a 50-path grep array, a list at the budget edge.
+  const fifty = Array.from({ length: 50 }, (_, i) => `src/dir${i}/file${i}.ts`)
+  for (const [tool, input] of [
+    ["read", { path: "src/a.ts" }],
+    ["read", { path: "db.sqlite:table?where=x" }],
+    ["read", { path: "db.sqlite:table?where=a=1" }],
+    ["grep", { paths: fifty }],
+    ["grep", { path: JSON.stringify(fifty) }],
+    ["read", { path: "a".repeat(3900) }],
+  ] as const) {
+    assert.equal(await fire("tool_call", call(tool, input), ctx), undefined, JSON.stringify(input).slice(0, 60))
+  }
+  // A denied path is still named by its glob, not by the limit.
+  const denied = await fire("tool_call", call("read", { path: "~/.ssh/id_rsa:a:b" }), ctx)
+  assert.equal(denied?.block, true)
+  assert.match(denied.reason, /is denied by/)
+}
+
+// ---- a limit hit never reads as "denied by <limit text>" in any message built from a deny hit -------------------------
+{
+  const { fire, ctx } = setup()
+  const huge = "a/".repeat(3000)
+  const text = (r: any) => JSON.stringify(r)
+  // task mention and sourceSession (a `/` makes it a path).
+  const mention = await fire("tool_call", call("task", { agent: "x", task: `read @${huge} please` }), ctx)
+  assert.equal(mention?.block, true)
+  assert.equal(mention.reason, "Blocked: task mention has too many or too long paths to check.")
+  const source = await fire("tool_call", call("task", { agent: "seance", task: "x", sourceSession: huge }), ctx)
+  assert.equal(source?.block, true)
+  assert.equal(source.reason, "Blocked: sourceSession has too many or too long paths to check.")
+  // post-checks: a result that lists a path no filesystem can hold is withheld, with a notice that reads right.
+  const result = (toolName: string, details: unknown) => ({ toolName, toolCallId: "call-1", input: {}, content: [{ type: "text", text: "BODY" }], details, isError: false })
+  const withheldTexts = [
+    await fire("tool_result", result("read", { resolvedPath: huge, fileSize: 1 }), ctx),
+    await fire("tool_result", result("grep", { files: [huge] }), ctx),
+    await fire("tool_result", result("resolve", { sourceResultDetails: { files: [huge] } }), ctx),
+    await fire("tool_result", { toolName: "bash", toolCallId: "c", input: { command: "resolve" }, content: [{ type: "text", text: "BODY" }], details: { toolCommands: [{ tool: "resolve", inner: { sourceResultDetails: { files: [huge] } } }] }, isError: false }, ctx),
+    await fire("tool_result", { ...result("write", { xdev: { tool: "resolve", inner: { sourceResultDetails: { files: [huge] } } } }), input: { path: "xd://resolve" } }, ctx),
+  ]
+  for (const r of withheldTexts) {
+    assert.equal(r?.isError, true, text(r))
+    assert.match(r.content[0].text, /^ecomono: .* has too many or too long paths to check; .*withheld/, text(r))
+    assert.ok(!r.content[0].text.includes("denies"), r.content[0].text)
+    assert.ok(!text(r).includes("BODY"), text(r))
+  }
 }
 
 console.log("test_paths: all assertions passed")

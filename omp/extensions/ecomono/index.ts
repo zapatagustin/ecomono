@@ -84,14 +84,17 @@ const MEMORY_TOOL_CLAUDE = "mcp__ecomono-memory__"
 // native output minimizer's two footer lines and the raw-output spill, truncation and limit notices, timeout, abort,
 // output-incomplete and exit code, and the shell reset and fork notices (omp 19.6.1: tools/details/bash.ts, tools/
 // output-meta-format.ts, tools/bash.ts FORK_STATE_LOST_NOTICE, FORK_JOBS_NOTICE, ENDED_BY_EXIT_NOTICE and
-// formatShellResetNotice, exec/bash-executor.ts:1233-1258). Known prefixes only: a body that ends in a one-line JSON
+// formatShellResetNotice, exec/bash-executor.ts:1233-1258), and the notices a bash call queues before it runs
+// (tools/bash.ts pendingNotices: `[timeout ignored: ...]`, `[ready ignored: ...]`, `[dropped stray ...]`, `[ran as
+// \`omp worktree add\`...]`, `[pty unavailable; ...]`, and formatBackgroundNotice's `[backgrounded as ...]`
+// in tools/details/bash.ts). Known prefixes only: a body that ends in a one-line JSON
 // array must not be mistaken for a notice. An unknown future notice stays in the body, where the tail budget keeps
 // it: degrades, never drops. Not matched, as they are not a line of one bracket: the shell job notice (several
 // lines), the LSP diagnostics block and the `(no output)` body.
 // ecomono: omp 18's unbracketed notices (`Wall time: N seconds`, `Command exited with code N`, the two `Ran in a
 // copy of the busy session shell` lines) and its `artifact://` spill link no longer exist upstream and are gone from
 // the pattern; a session on omp 18 compresses them with the body. The smoke pins the omp version.
-const OMP_NOTICE = /^\[(?:raw output: local:\/\/|Showing |Some lines truncated |\d+ (?:matches|results) limit|Full output was not saved|output summarized by the |took [\d.]+s|exit code -?\d+|timed out|timeout clamped: |output incomplete: |missing exit status|aborted|shell busy; |jobs invisible to later calls|ended by exit\/errexit|next call: ).*\]$/
+const OMP_NOTICE = /^\[(?:raw output: local:\/\/|Showing |Some lines truncated |\d+ (?:matches|results) limit|Full output was not saved|output summarized by the |took [\d.]+s|exit code -?\d+|timed out|timeout clamped: |output incomplete: |missing exit status|aborted|shell busy; |jobs invisible to later calls|ended by exit\/errexit|next call: |backgrounded as |timeout ignored: |ready ignored: |dropped stray |ran as `omp worktree add`|pty unavailable; ).*\]$/
 
 /** Split a bash result into [body, tail]: tail is the trailing run of blank lines and notice lines, verbatim. */
 function peel(text: string): [string, string] {
@@ -336,6 +339,26 @@ const strings = (v: unknown): string[] =>
   typeof v === "string" ? [v] : Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : []
 
 /**
+ * The work one deny() call may spend on text the model supplied: each part pathParts makes (a resolve) and each
+ * candidate `candidates` makes (a realpath and a glob match) costs one unit, and a text of more than PATH_MAX
+ * bytes, which the OS cannot open, costs the call. The cost of a candidate grows with its component count (realpath
+ * walks them), so a per-text cap on `:` cuts does not bound it: 1000 texts of 64 cuts, or 64 cuts of 1000 components
+ * each, ran for seconds. The budget is shared by every value, decoded entry and part of the call, and exceeding it
+ * fails closed (a `limit` hit) while the parts are being made, so the work before the failure stays linear in the
+ * input. 256 units of at most PATH_MAX bytes stay well under a second (docs/DESIGN.md, omp target > Handler contracts).
+ * ecomono: a result post-check passes Infinity: omp's own lists (a directory read holds tens of thousands of
+ * entries) are no model text, and an entry is a file name or a path the OS holds, so its cost per entry is bounded by
+ * PATH_MAX; only PATH_MAX still applies there.
+ */
+const MAX_WORK = 256
+const PATH_MAX = 4096
+const LIMIT = "has too many or too long paths to check"
+class LimitHit extends Error {}
+type Charge = (text: string) => void
+// Cheap test first: a text of PATH_MAX / 3 UTF-16 units or fewer is at most PATH_MAX bytes, whatever it holds.
+const tooLong = (text: string): boolean => text.length > PATH_MAX / 3 && Buffer.byteLength(text) > PATH_MAX
+
+/**
  * The raw value plus the parts omp may split it into, plus each part with `\` as `/`.
  * - read fans a missing or over-long `a;b` list out into separate reads, and splits a `;` list that mixes URLs and paths
  *   before URL detection, so `skill://x;.env` reads `.env` (omp: tools/read.ts:2424-2429,2750-2755). The parts run
@@ -348,9 +371,16 @@ const strings = (v: unknown): string[] =>
  *   before resolving (omp: tools/grep.ts:678, glob.ts:237, ast-grep.ts:190, via pi-tui render/render-utils.ts
  *   toPathList). Each entry is added next to the raw value, whatever the tool: a decode omp would not do only
  *   costs a false block.
+ * Every part it makes is charged to `charge` (deny's budget), as it is made: a text that would make thousands of
+ * parts stops at the budget, never after a full expansion.
  */
-function pathParts(value: string): string[] {
+function pathParts(value: string, charge: Charge): string[] {
   const parts = new Set<string>()
+  const put = (text: string): void => {
+    if (parts.has(text)) return
+    charge(text)
+    parts.add(text)
+  }
   const listed = [value]
   const trimmed = value.trim()
   if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
@@ -363,16 +393,16 @@ function pathParts(value: string): string[] {
   // sqlite-reader.ts parseSqliteSelectorBoundaryCandidates), `://` excepted as there; a drive colon is cut too, which
   // only over-matches. The cut is made here, on the raw text: after resolve() a `/../` in a SQLite key (`agent.db:t:a/../b`) would collapse into the path.
   const add = (text: string): void => {
-    parts.add(text)
+    put(text)
     for (let i = 1; i < text.length; i++) {
-      if ((text[i] === ":" && !text.startsWith("//", i + 1)) || text[i] === "?") parts.add(text.slice(0, i))
+      if ((text[i] === ":" && !text.startsWith("//", i + 1)) || text[i] === "?") put(text.slice(0, i))
     }
   }
   for (const text of listed) {
     add(text)
     for (const part of text.split(/[;,\s]+/)) if (part) add(part)
   }
-  for (const part of [...parts]) if (part.includes("\\")) parts.add(part.replaceAll("\\", "/"))
+  for (const part of [...parts]) if (part.includes("\\")) put(part.replaceAll("\\", "/"))
   return [...parts]
 }
 
@@ -419,19 +449,25 @@ function resolvePart(cwd: string, part: string): string | undefined {
  * and each such prefix is a candidate here too. From omp 19 a SQLite file with any other name is read too, when its
  * header says so, ending at every `:` or `?` (tools/sqlite-reader.ts:317-331 parseSqliteSelectorBoundaryCandidates,
  * tools/read-sqlite.ts:65), so pathParts also cuts the raw text at each of them, before resolving.
+ * Each candidate is charged to `charge`, as it is made.
  */
-function candidates(path: string): string[] {
+function candidates(path: string, charge: Charge): string[] {
   const cutSelector = (s: string) => {
     const i = s.indexOf(":", s.lastIndexOf("/") + 1)
     return i < 0 ? s : s.slice(0, i)
   }
   const q = path.indexOf("?")
   const out = new Set<string>()
+  const put = (text: string): void => {
+    if (out.has(text)) return
+    charge(text)
+    out.add(text)
+  }
   for (const base of q < 0 ? [path] : [path, path.slice(0, q)]) {
-    out.add(base)
-    out.add(cutSelector(base))
-    if (base.includes(":")) out.add(base.replaceAll(":", "/"))
-    for (const m of base.matchAll(/\.(?:sqlite3?|db3?)(?=[:?]|$)/gi)) out.add(base.slice(0, (m.index ?? 0) + m[0].length))
+    put(base)
+    put(cutSelector(base))
+    if (base.includes(":")) put(base.replaceAll(":", "/"))
+    for (const m of base.matchAll(/\.(?:sqlite3?|db3?)(?=[:?]|$)/gi)) put(base.slice(0, (m.index ?? 0) + m[0].length))
   }
   return [...out]
 }
@@ -447,17 +483,33 @@ function candidates(path: string): string[] {
  * missing segment, or omp's tools.restrictedFolders.
  */
 function realish(path: string): string {
-  const rest: string[] = []
-  for (let head = path; ; ) {
+  // The heads of the path, longest first, up to its root: the first one realpath accepts, and the names it dropped
+  // (as walking up one dirname at a time would find them). A head that resolves makes every shorter one resolve, so
+  // the first is found by bisection: a missing path of N components costs log N realpath calls, not N, each of which
+  // throws (a 4000-byte path of `a/` made 2000 of them, 17 ms, and one deny() call may hold hundreds).
+  const heads = [path]
+  for (let head = path; dirname(head) !== head; ) heads.push((head = dirname(head)))
+  const resolves = (head: string): string | undefined => {
     try {
-      return join(realpathSync(head), ...rest)
+      return realpathSync(head)
     } catch {
-      const parent = dirname(head)
-      if (parent === head) return path
-      rest.unshift(basename(head))
-      head = parent
+      return undefined
     }
   }
+  let lo = 0
+  let hi = heads.length - 1
+  let found = resolves(heads[hi])
+  if (found === undefined) return path
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    const real = resolves(heads[mid])
+    if (real === undefined) lo = mid + 1
+    else {
+      hi = mid
+      found = real
+    }
+  }
+  return join(found, ...heads.slice(0, lo).map((head) => basename(head)).reverse())
 }
 
 /**
@@ -474,7 +526,6 @@ const withheldDetails = (d: unknown): Record<string, number | boolean> =>
       ([, v]) => typeof v === "number" || typeof v === "boolean",
     ),
   )
-
 
 /** The result a post-check returns in place of a withheld one: the notice alone, `details` cut, an error. */
 const withheld = (text: string, details: unknown) => ({
@@ -708,7 +759,9 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
     // ecomono: the match is case-sensitive (Bun.Glob has no nocase option), so on a case-insensitive filesystem
     // `~/.SSH/id` or `.ENV` reads the file the glob means and passes. Ceiling: macOS and Windows hosts. Upgrade
     // path: lowercase the candidate and the glob keys on darwin and win32, or omp's tools.restrictedFolders.
-    const deny = (ctx: any, values: string[]): { value: string; glob: string } | undefined => {
+    // `work` is the budget (MAX_WORK for text the model supplied, Infinity for omp's own result lists); a hit with
+    // `limit` set means the budget or PATH_MAX was exceeded, and its `glob` is no glob: callers branch on it.
+    const deny = (ctx: any, values: string[], work: number): { value: string; glob: string; limit?: true } | undefined => {
       const list = globs(ctx)
       if (!list.some((g) => g.deny)) return undefined
       const lastMatch = (probe: string) => {
@@ -719,29 +772,39 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           return tokens.every((t) => s.includes(t)) && matcher.match(s)
         })
       }
-      for (const value of values) {
-        for (const part of pathParts(value)) {
-          const path = resolvePart(ctx.cwd, part)
-          if (path === undefined) continue
-          for (const candidate of candidates(path)) {
-            const real = realish(candidate)
-            for (const c of real === candidate ? [candidate] : [candidate, real]) {
-              for (const probe of [c, `${c}/x`]) {
-                const name = basename(c)
-                const template = probe === c ? templates().find((t) => name.endsWith(t)) : undefined
-                if (template === undefined) {
-                  const last = lastMatch(probe)
-                  if (last?.deny) return { value, glob: last.glob }
-                  continue
+      const charge: Charge = (text) => {
+        if (--work < 0 || tooLong(text)) throw new LimitHit()
+      }
+      let current = ""
+      try {
+        for (const value of values) {
+          current = value
+          for (const part of pathParts(value, charge)) {
+            const path = resolvePart(ctx.cwd, part)
+            if (path === undefined) continue
+            for (const candidate of candidates(path, charge)) {
+              const real = realish(candidate)
+              for (const c of real === candidate ? [candidate] : [candidate, real]) {
+                for (const probe of [c, `${c}/x`]) {
+                  const name = basename(c)
+                  const template = probe === c ? templates().find((t) => name.endsWith(t)) : undefined
+                  if (template === undefined) {
+                    const last = lastMatch(probe)
+                    if (last?.deny) return { value, glob: last.glob }
+                    continue
+                  }
+                  // Decided on the name the template leaves, in the same directory, never on the full name, whatever
+                  // that matched; a bare template (`.env.example`) leaves none, and passes.
+                  const remainder = name === template ? undefined : lastMatch(join(dirname(c), name.slice(0, -template.length)))
+                  if (remainder?.deny) return { value, glob: remainder.glob }
                 }
-                // Decided on the name the template leaves, in the same directory, never on the full name, whatever
-                // that matched; a bare template (`.env.example`) leaves none, and passes.
-                const remainder = name === template ? undefined : lastMatch(join(dirname(c), name.slice(0, -template.length)))
-                if (remainder?.deny) return { value, glob: remainder.glob }
               }
             }
           }
         }
+      } catch (e) {
+        if (e instanceof LimitHit) return { value: current, glob: LIMIT, limit: true }
+        throw e
       }
       return undefined
     }
@@ -929,8 +992,9 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
       const values = [...strings(input.path), ...strings(input.paths)]
       if (toolName === "read" && values.length === 0) drift("read tool_call", "the input has no string path or paths")
       if (toolName === "edit") values.push(...editTargets(input))
-      const hit = deny(ctx, values)
+      const hit = deny(ctx, values, MAX_WORK)
       if (!hit) return undefined
+      if (hit.limit) return { block: true, reason: `Blocked: ${toolName} ${LIMIT}.` }
       return {
         block: true,
         reason: `Blocked: ${toolName} "${hit.value}" is denied by "${hit.glob}" in opencode/opencode.json (permission.read), which this omp extension enforces for path tools.`,
@@ -971,16 +1035,18 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
       if (!Array.isArray(tasks) && typeof input.agent !== "string") drift("task tool_call", "the input has neither tasks[] nor a string agent")
       const items: unknown[] = Array.isArray(tasks) ? tasks : [input]
       const sources = [input, ...items].flatMap((item: any) => strings(item?.sourceSession).filter((s) => /[/\\]|\.jsonl$/.test(s.trim())))
-      const sourceSession = deny(ctx, sources)
+      const sourceSession = deny(ctx, sources, MAX_WORK)
       if (sourceSession) {
+        if (sourceSession.limit) return { block: true, reason: `Blocked: sourceSession ${LIMIT}.` }
         return {
           block: true,
           reason: `Blocked: sourceSession "${sourceSession.value}" is denied by "${sourceSession.glob}" in opencode/opencode.json (permission.read); omp reads a sourceSession path into a seance subagent.`,
         }
       }
       const mentions = items.flatMap((item: any) => taskTexts(item, oddSteps).flatMap(fileMentions))
-      const mentioned = deny(ctx, mentions)
+      const mentioned = deny(ctx, mentions, MAX_WORK)
       if (mentioned) {
+        if (mentioned.limit) return { block: true, reason: `Blocked: task mention ${LIMIT}.` }
         return {
           block: true,
           reason: `Blocked: task mention "@${mentioned.value}" is denied by "${mentioned.glob}" in opencode/opencode.json (permission.read); omp reads @-mentioned files into the subagent's first prompt.`,
@@ -1031,10 +1097,7 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
     pi.on(
       "tool_call",
       safe(async (event: any, ctx: any) => {
-        const input = event?.input
-        if (typeof input !== "object" || input === null) return undefined
-        const tool = event.toolName
-        if (tool === "bash") return bashCall(input, ctx)
+        const tool = event?.toolName
         // ast_edit stages previews that `resolve` applies, and bash runs `resolve` in-process with no hook; omp emits the
         // tool_call of every call of an assistant message before any runs (agent-loop.ts executeToolCalls), so no state
         // set by an ast_edit result could gate a sibling bash call. Denied outright instead: with no preview staged,
@@ -1045,6 +1108,9 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         if (tool === "ast_edit") {
           return { block: true, reason: "ecomono: ast_edit stages previews that bash-run `resolve` can apply without a hook; use `edit`." }
         }
+        const input = event?.input
+        if (typeof input !== "object" || input === null) return undefined
+        if (tool === "bash") return bashCall(input, ctx)
         if (tool === "github" && (input.op === "pr_create" || input.op === "pr_push")) return deliveryCall(input, ctx)
         if (tool === "gitlab" && (input.op === "mr_create" || input.op === "mr_push")) return deliveryCall(input, ctx)
         if (PATH_TOOLS.has(tool)) return pathCall(tool, input, ctx)
@@ -1104,12 +1170,14 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           const listed = Array.isArray(d?.displayReadTargets) ? d.displayReadTargets : []
           const targets = [d?.resolvedPath, d?.suffixResolution?.to, ...listed].filter((t): t is string => typeof t === "string")
           if (d?.isDirectory === true && typeof d.resolvedPath === "string") targets.push(...directoryEntries(d.resolvedPath))
-          const hit = deny(ctx, targets)
+          const hit = deny(ctx, targets, Infinity)
           if (!hit) return undefined
           return withheld(
-            d?.isDirectory === true
-              ? `ecomono: read listed a path that ${hit.glob} in opencode/opencode.json denies; listing withheld.`
-              : `ecomono: read resolved to a file that ${hit.glob} in opencode/opencode.json denies; content withheld.`,
+            hit.limit
+              ? `ecomono: read result ${LIMIT}; ${d?.isDirectory === true ? "listing" : "content"} withheld.`
+              : d?.isDirectory === true
+                ? `ecomono: read listed a path that ${hit.glob} in opencode/opencode.json denies; listing withheld.`
+                : `ecomono: read resolved to a file that ${hit.glob} in opencode/opencode.json denies; content withheld.`,
             d,
           )
         }
@@ -1126,10 +1194,12 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           const dispatches: any[] = Array.isArray(event.details?.toolCommands) ? event.details.toolCommands : []
           for (const dispatch of dispatches) {
             if (dispatch?.tool !== "resolve" && dispatch?.tool !== "reject") continue
-            const hit = deny(ctx, listedPaths(dispatch.inner?.sourceResultDetails))
+            const hit = deny(ctx, listedPaths(dispatch.inner?.sourceResultDetails), Infinity)
             if (!hit) continue
             return withheld(
-              `ecomono: ${dispatch.tool} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Its staged edits may already be written to that file.`,
+              hit.limit
+                ? `ecomono: ${dispatch.tool} result ${LIMIT}; result withheld. Its staged edits may already be written.`
+                : `ecomono: ${dispatch.tool} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Its staged edits may already be written to that file.`,
               event.details,
             )
           }
@@ -1140,10 +1210,12 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         // `fileReplacements` and `parseErrors`; its text holds the applied diff lines), which goes through the same deny
         // check as a search result; a match withholds it. Both names are checked.
         if (event?.toolName === "resolve" || event?.toolName === "reject") {
-          const hit = deny(ctx, listedPaths(event.details?.sourceResultDetails))
+          const hit = deny(ctx, listedPaths(event.details?.sourceResultDetails), Infinity)
           if (!hit) return undefined
           return withheld(
-            `ecomono: ${event.toolName} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Its staged edits may already be written to that file.`,
+            hit.limit
+              ? `ecomono: ${event.toolName} result ${LIMIT}; result withheld. Its staged edits may already be written.`
+              : `ecomono: ${event.toolName} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Its staged edits may already be written to that file.`,
             event.details,
           )
         }
@@ -1155,10 +1227,12 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         // dropping a security check is the owner's decision. Delete it when omp 18 is no longer supported.
         if (event?.toolName === "write") {
           const xdev = event.details?.xdev
-          const hit = deny(ctx, listedPaths(xdev?.inner?.sourceResultDetails))
+          const hit = deny(ctx, listedPaths(xdev?.inner?.sourceResultDetails), Infinity)
           if (!hit) return undefined
           return withheld(
-            `ecomono: xd://${xdev.tool} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Its staged edits may already be written to that file.`,
+            hit.limit
+              ? `ecomono: xd://${xdev.tool} result ${LIMIT}; result withheld. Its staged edits may already be written.`
+              : `ecomono: xd://${xdev.tool} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Its staged edits may already be written to that file.`,
             event.details,
           )
         }
@@ -1169,7 +1243,7 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         // the binary files whose content also matches, named in the text too; tools/grep.ts:1179-1184,1209,1475),
         // `files` (glob; tools/glob.ts:373-374), `hits[].rel` and `lexicalFallback[].rel` (find, the semantic search;
         // the fallback lists keyword lines of the files it read when every judge request failed, snippets in the text;
-        // tools/jfind/index.ts:203-212,269-271) and and `parseErrors` (ast_grep: every file that failed to
+        // tools/jfind/index.ts:203-212,269-271) and `parseErrors` (ast_grep: every file that failed to
         // parse or to read, matched or not; tools/ast-grep.ts:223-237). They go
         // through the same deny check, and a match withholds the whole result, error results included (one that
         // still carries `details` is cut like any other): the text is not parsed per file. The notice and `details`
@@ -1191,10 +1265,12 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           if (event.isError !== true && ![d?.files, d?.fileMatches, d?.fileReplacements, d?.hits].some(Array.isArray)) {
             drift(`${event.toolName} tool_result`, "details has no files, fileMatches, fileReplacements or hits array")
           }
-          const hit = deny(ctx, listedPaths(d))
+          const hit = deny(ctx, listedPaths(d), Infinity)
           if (!hit) return undefined
           return withheld(
-            `ecomono: ${event.toolName} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Narrow \`path\` or the pattern so the result lists no file that glob matches.`,
+            hit.limit
+              ? `ecomono: ${event.toolName} result ${LIMIT}; result withheld. Narrow \`path\` or the pattern.`
+              : `ecomono: ${event.toolName} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Narrow \`path\` or the pattern so the result lists no file that glob matches.`,
             d,
           )
         }
