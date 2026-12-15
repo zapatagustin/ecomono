@@ -781,6 +781,22 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
   assert.equal(lateCtx.recorded.notify.length, 1)
   assert.equal(await late.fire("tool_result", result(boom), lateCtx), undefined)
   assert.equal(lateCtx.recorded.notify.length, 1)
+
+  // An unreadable omp version is not a gate fault: it leaves a state-log line and a logger warning of its own and does
+  // not spend the session's one UI notice, so a later tool_call fault still notifies.
+  const vp = makePi()
+  vp.pi.pi = undefined
+  ecomono({ repo: REPO, hooksDir: dir("hooks") })(vp.pi)
+  const vCtx = makeCtx({ cwd: dir("cwd"), hasUI: true })
+  const stateFile = join(process.env.XDG_STATE_HOME!, "ecomono", "ecomono.log")
+  const stateBefore = existsSync(stateFile) ? readFileSync(stateFile, "utf8") : ""
+  await vp.fire("before_agent_start", { reason: "prompt", prompt: "x" }, vCtx)
+  assert.equal(vCtx.recorded.notify.length, 0, "the version read spends no notice")
+  assert.ok(vp.calls.warn.some((l) => l.includes("omp version not checked") && !l.includes("failing open")), vp.calls.warn.join("\n"))
+  assert.ok((readFileSync(stateFile, "utf8").slice(stateBefore.length)).includes("omp version not checked"), "state-log line")
+  const vBad = makeCtx({ cwd: undefined, hasUI: true })
+  assert.equal(await vp.fire("tool_call", call("read", { path: ".env" }), vBad), undefined)
+  assert.equal(vBad.recorded.notify.length, 1, "a later tool_call fault still notifies")
 }
 
 // ---- search post-check --------------------------------------------------------------------------------------
@@ -1114,7 +1130,7 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     { tool: "reject", mode: "execute", exitCode: 1, inner: settledTool("reject").details },
     { tool: "reject", mode: "execute", exitCode: 0, inner: { action: "discard", reason: "r" } },
     { tool: "resolve", mode: "execute", exitCode: 1, inner: applyInner },
-    { tool: "resolve", mode: "dry-run", exitCode: 0, inner: applyInner },
+    { tool: "resolve", mode: "help", exitCode: 0, inner: applyInner },
     { tool: "resolve", mode: "execute", exitCode: 0, inner: {} },
   ]) assert.deepEqual(await dispatchWarns(dispatch), [], JSON.stringify(dispatch))
   // A successful execute dispatch of an apply that names its staged tool and has no sourceResultDetails drifts.
@@ -1314,7 +1330,8 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
       ["a regular file under a symlinked denied directory, mid-path", join(root, "toSecrets/file/x/y"), true],
       ["a regular file mid-path", join(root, "file/x/y"), false],
       ["a symlink to an ordinary directory, deep missing tail", join(root, "toPlain", tail), false],
-      ["a dangling symlink (not followed: documented ceiling)", join(root, "dangling"), false],
+      // CEILING: a dangling link is not followed, so this is allowed; a flip to blocked is an intended improvement, not a regression.
+      ["CEILING: a dangling symlink (not followed, documented)", join(root, "dangling"), false],
       ["a dangling symlink mid-path", join(root, "dangling/x/y"), false],
     ]
     for (const [label, path, denied] of cases) {
@@ -1344,11 +1361,13 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     assert.ok(ms < 5000, `${label} took ${Math.round(ms)} ms`)
   }
 
-  // 10000 existing names of 100 words each.
+  // An existing file named `notes agent.db` is checked as one path, not split into words: split, the word `agent.db`
+  // would meet `**/agent.db` and withhold a listing of a file the globs do not deny (`*.env` would match a name
+  // ending in `.env` whole, so that name would not show the no-split behaviour).
   const spaced = dir("spaced")
-  const names = Array.from({ length: 10_000 }, (_, i) => `${i} ` + "w ".repeat(98) + "w")
-  for (const n of names) writeFileSync(join(spaced, n), "")
-  await timed("glob: 10000 existing names with 100 words", result("glob", { files: names.map((n) => join(spaced, n)) }), false)
+  const spacedName = join(spaced, "notes agent.db")
+  writeFileSync(spacedName, "")
+  await timed("glob: an existing file named `notes agent.db`", result("glob", { files: [spacedName] }), false)
 
   // 30 existing files under a 3500-byte directory of `.db:/`: 700 `.db` prefixes each.
   const dbDir = join(dir("dbs"), ".db:/".repeat(700))

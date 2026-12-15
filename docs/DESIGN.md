@@ -1129,6 +1129,8 @@ A change to one of the surfaces is caught by one of three nets, in this order of
   (`sourceToolName`, `action: "apply"`) with no `sourceResultDetails` (a reject, "Nothing to reject", or a staged
   tool whose apply returns no details omits it normally, so only that last one can warn falsely), and a
   `pi.pi.VERSION` that is not a string, and a task `steps` that is not an array of strings (the gates read it all the same).
+  The resolve/reject drift warning keys on a staged apply, so a rename of `action` or `sourceToolName`, or a reject that
+  drops its details, is no longer detected by it; the withhold path is unchanged.
 - **The mirror table** below, re-diffed on every upgrade.
 
 Not covered by the smoke, and so resting on the fake-pi tests (events built by hand to the 19.6.1 shape) and the
@@ -1226,7 +1228,7 @@ typing. Changed upstream, and handled here:
   measured on the desktop, 30000 existing names of 100 words took 2.2 s before that and 0.4 s after, and 30 files under
   a 3500-byte directory of `.db:/` took 9.6 s before and 3 ms after. A 50000-entry directory of ordinary names takes
   about 0.7 s, so there is no count cap. A `parseErrors` entry over 4096 bytes is a limit hit before it is split on
-  `: ` (the joins of an entry of N segments are quadratic: 20000 of them took 2.3 s). Every limit hit, a fail-closed
+  `: ` (the joins of an entry of N segments are quadratic: 20000 of them took 2.2 s). Every limit hit, a fail-closed
   block or a withhold, also writes a line to `ecomono.log` in the state directory, naming the tool and the size of the
   input. An entry that does not exist (a sqlite selector in `displayReadTargets`) is checked as
   typed text, its own text free and what is made from it (cuts, parts) charged to one budget per result, which
