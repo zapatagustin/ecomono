@@ -258,9 +258,9 @@ data above instead of restating it:
   `pr_push` and the `gitlab` tool's `mr_create` and `mr_push` (omp 19) are judged as
   `gh pr create` and `git push`; the other ops of both tools (`pr_update`, `mr_update`,
   `mr_note`, `mr_discussion_resolve`, `job_retry`) are not gated. And `task` spawns of the judges
-  go through `judge-standards-gate.sh`. Bash is judged on the session directory: omp 19 removed
-  the `cwd` parameter, so a leading `cd <dir> && ...` (which omp moves into the working
-  directory) is not followed. A subagent of an ecomono agent whose
+  go through `judge-standards-gate.sh`. Bash delivery commands are judged where they run: omp 19
+  removed the `cwd` parameter and hoists a leading `cd <dir> && ...` instead, and the two
+  delivery gates resolve that `cd` themselves (see the receipt gate section). A subagent of an ecomono agent whose
   `claude/agents/<name>.md` has a `tools:` line can call only the ecomono-memory tools that
   line lists; bundled omp agents, `/tan` clones, the advisor and agents without a `tools:`
   line are unrestricted.
@@ -375,6 +375,16 @@ assignment it authorises **the whole line, every delivery chained into it includ
 confining it to one command needs a shell parser, and every attempt with string matching
 refused ordinary quoted arguments while still missing shapes. The match is textual, so write it
 exactly as shown: a quoted `='1'`, or another assignment ahead of it, is not recognised.
+
+The gate judges the repository the command delivers from, not the session's. `delivery-cwd.sh`
+(sourced by this gate and by the diff-size reminder) follows a leading `cd <path> && ...`,
+`cd <path>; ...` or `pushd <path> && ...` (one bare or quoted path; `~`, `~/x` and relative paths
+resolve against `$HOME` and the session cwd) and every `git -C <path>`. When it cannot, the gate
+refuses (the reminder asks) rather than judge the session repo: a `cd` that is not the first step
+(chained, in a subshell, after `||`), a path with `$`, a backtick, a glob character, a backslash
+or `~user`, a missing directory, and a directory outside a git work tree. Not read:
+`--git-dir`, `--work-tree`, `GIT_DIR=`. The refusal applies whether or not review mode is armed,
+because the target repo is the thing that is unknown; write the `cd` as its own first step.
 
 What the gate catches is a delivery written plainly. `git push`, `git -C path push`, an aliased
 `git p` (chains included), `gh pr create` — those are refused without a receipt.

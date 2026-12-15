@@ -657,5 +657,54 @@ rm -rf "$outside"
 [ -z "$out" ] && echo "ok   outside a git repo fails open" || { echo "FAIL non-repo blocked"; fail=1; }
 
 echo
+echo "-- the repository judged is the one the command delivers from, not the session's"
+# Two armed repos: $repo (session, APPROVED receipt) and $other (no receipt). A delivery that
+# changes directory first must be judged where it runs. Judged in the session repo, a push
+# from $other rides on $repo's receipt, and a correct push from a reviewed repo is refused from
+# an unreviewed session. Every refusal below must be a refusal about $other, not a pass by luck.
+mkfeat() { # mkfeat <dir>: armed repo on a feature branch with one change and no receipt
+  mkdir -p "$1"; git -C "$1" init -q -b master .
+  git_c "$1" commit -q --allow-empty -m base
+  git -C "$1" checkout -q -b work
+  printf 'other\n' > "$1/o.txt"; git -C "$1" add o.txt; git_c "$1" commit -q -m change
+  mkdir -p "$1/.git/ecomono/receipts"; : > "$1/.git/ecomono/review-mode"
+}
+other="$tmproot/other"; mkfeat "$other"
+mkdir -p "$tmproot/home"; mkfeat "$tmproot/home/proj"
+mkdir -p "$tmproot/plain"; mkdir -p "$tmproot/sp ace"; mkfeat "$tmproot/sp ace/r"
+arm; rm -f "$receipts"/*; receipt APPROVED "$(subject_hash)"
+check "baseline: the session repo is approved"           'git push'                         '^allow$'
+check "cd into the unreviewed repo is refused"           "cd $other && git push"            '^deny:.*no review receipt'
+check "cd with a semicolon"                              "cd $other; git push"              '^deny:.*no review receipt'
+check "double-quoted path"                               "cd \"$other\" && git push"        '^deny:.*no review receipt'
+check "single-quoted path"                               "cd '$other' && git push"          '^deny:.*no review receipt'
+check "quoted path with a space"                         "cd \"$tmproot/sp ace/r\" && git push" '^deny:.*no review receipt'
+check "relative path from the session cwd"               'cd ../other && git push'          '^deny:.*no review receipt'
+check "relative path, gh pr create"                      'cd ../other && gh pr create --fill' '^deny:.*no review receipt'
+HOME="$tmproot/home" check "tilde path"                  'cd ~/proj && git push'            '^deny:.*no review receipt'
+check "pushd"                                            "pushd $other && git push"         '^deny:.*no review receipt'
+check "git -C into the unreviewed repo"                  "git -C $other push"               '^deny:.*no review receipt'
+check "git -C relative"                                  'git -C ../other push'             '^deny:.*no review receipt'
+check "cd then git -C composes"                          "cd $tmproot && git -C other push" '^deny:.*no review receipt'
+# The other direction: an unreviewed session must not refuse a push from a reviewed repo.
+check "reviewed target from an unreviewed session"       "cd $repo && git push"             '^allow$' "$other"
+check "git -C reviewed target from an unreviewed session" "git -C $repo push"               '^allow$' "$other"
+check "cd into the session repo itself"                  "cd $repo && git push"             '^allow$'
+check "cd then a read-only git command"                  "cd $other && git status"          '^allow$'
+echo "-- a directory the gate cannot resolve statically is refused, not judged in the session repo"
+check "variable target"                                  'cd $SOMEWHERE && git push'        '^deny:.*cannot resolve'
+check "command substitution target"                      'cd $(mktemp -d) && git push'      '^deny:.*cannot resolve'
+check "backtick target"                                  'cd `pwd` && git push'             '^deny:.*cannot resolve'
+check "git -C with a variable"                           'git -C $SOMEWHERE push'           '^deny:.*cannot resolve'
+check "tilde-user target"                                'cd ~root && git push'             '^deny:.*cannot resolve'
+check "cd that is not leading"                           "echo hi && cd $other && git push" '^deny:.*cannot resolve'
+check "second cd is not leading"                         "cd $other && cd $repo && git push" '^deny:.*cannot resolve'
+check "cd in a subshell"                                 "(cd $other && git push)"          '^deny:.*cannot resolve'
+check "cd with || is not a hoist"                        "cd $other || exit 1; git push"    '^deny:.*cannot resolve'
+check "cd into a missing directory"                      "cd $tmproot/nope && git push"     '^deny:.*cannot resolve'
+check "cd into a directory that is not a repo"           "cd $tmproot/plain && git push"    '^deny:.*cannot resolve'
+MODE=bypassPermissions check "unresolvable still denies under bypassPermissions" 'cd $X && git push' '^deny:'
+
+echo
 if [ "$fail" -eq 0 ]; then echo "review-receipt-gate: all cases passed"; fi
 exit $fail

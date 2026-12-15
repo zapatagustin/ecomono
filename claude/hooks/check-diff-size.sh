@@ -15,9 +15,27 @@ cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // ""')
 mode=$(printf '%s' "$input" | jq -r '.permission_mode // ""')
 
 case "$cmd" in
-  *"git push"*|*"gh pr create"*) ;;
+  *"git push"*|*"git -C "*" push"*|*"gh pr create"*) ;;
   *) exit 0 ;;
 esac
+
+# Measure the repository the delivery runs from (`cd X && ...`, `git -C X push`), not the session's.
+. "$(dirname "$(readlink -f "$0")")/delivery-cwd.sh" 2>/dev/null || exit 0
+cdirs=()
+cre='git(([[:space:]]+-C[[:space:]]+[^[:space:];&|]+)+)[[:space:]]+push'
+if [[ $cmd =~ $cre ]]; then
+  read -ra ct <<< "${BASH_REMATCH[1]//[\"\']/}"
+  for ((k = 0; k < ${#ct[@]}; k++)); do [ "${ct[k]}" = -C ] && cdirs+=("${ct[k + 1]}"); done
+fi
+if ! delivery_cwd "$cmd" "${cdirs[@]}"; then
+  r="This gate cannot resolve which repository the delivery runs from, so its diff size was not checked. $DCWD_ERR"
+  jq -cn --arg r "$r" --arg m "$mode" '{
+    hookSpecificOutput: ({hookEventName: "PreToolUse", additionalContext: $r}
+      + (if $m == "bypassPermissions" then {} else {permissionDecision: "ask", permissionDecisionReason: $r} end)),
+    systemMessage: "⚠ Cannot resolve which repository this delivery runs from."
+  }'
+  exit 0
+fi
 
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
 

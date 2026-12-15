@@ -1252,10 +1252,12 @@ Recorded, no behaviour change: (a) `Image` and `TERMINAL` no longer exist in `@o
 path never runs and the ASCII art always draws. (b) omp now minimizes bash output natively (`shellMinimizer.enabled`, on
 by default) inside the executor, before our `tool_result` handler runs, so compression sees already-shortened text and a
 long one is compressed twice. (c) A leading `cd X && ...` in a bash command is hoisted into the working directory
-(`tools/bash.ts:2032-2051`), while the delivery gates judge the session directory: `check-diff-size.sh:19` and
-`review-receipt-gate.sh:232-238` run `git rev-parse` in the directory the extension hands them, and neither parses `cd`
-or `git -C`, so a delivery issued as `cd other-repo && <push>` is recognised as one but judged against the session
-repository (its review mode, its receipt, its diff). Not changed here.
+(`tools/bash.ts:2032-2051`). Fixed since: the delivery gates used to judge the session directory, so a delivery issued
+as `cd other-repo && <push>` was recognised but judged against the session repository (its review mode, its receipt,
+its diff). `claude/hooks/delivery-cwd.sh` now resolves the leading `cd`/`pushd` (same grammar as omp's
+`extractLeadingCdTarget`: one path token, `&&` or `;`) and every `git -C`, and both gates run there; a directory it
+cannot resolve statically is refused (the diff-size reminder asks). OpenCode and omp get this for free, both pass the raw
+command to the scripts.
 The line citations of the earlier re-diff records below are the v18.22.0 positions they described.
 
 Previous re-diff, omp tag v18.16.0 (rev 650f3a1) to tag v18.22.0 (rev 3e8cff3, github can1357/oh-my-pi), over the omp,
