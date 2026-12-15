@@ -17,19 +17,21 @@
 # ecomono: THE NON-LEADING `cd` SCAN IS TEXT, NOT A SHELL PARSER, and has an open ceiling. Not
 # caught, so judged in the directory the gate resolved: `eval`, `source` / `.`, a heredoc or
 # here-string fed to a shell, `"cd"` / `'cd'` / `c\d` / `\cd`, `/bin/bash -c` and `bash -o ... -c`,
-# `x=1 cd` / `nohup cd`, `env -C`, `--git-dir` / `--work-tree` / `GIT_DIR=`, a nested quote inside
+# `x=1 cd` / `nohup cd`, `env -C`, `--git-dir` / `--work-tree` / `GIT_DIR=`, a backtick command
+# substitution inside double quotes (backticks there are usually Markdown), a nested quote inside
 # a `$(...)` in double quotes, and a second delivery in a chain. Caught: a `cd` after a separator,
 # keyword or prefix (`then`, `do`, `time`, `!`, `command`, `builtin`), in a `bash|sh|zsh -c`
-# script, and in a command substitution inside double quotes (a heredoc opened there keeps its
-# body, so a PR body with a `cd` line in `"$(cat <<EOF ...)"` is refused too: safe direction).
-# Quoted text, heredoc bodies and `#` comments are data. A `cd` after the delivery is refused as
+# script, and in a `$(...)` span inside double quotes. Quoted text, `#` comments and heredoc
+# bodies are data, except a heredoc that feeds a shell (`bash <<X`, or inside `bash -c "$(...)"`). A `cd` after the delivery is refused as
 # well (the scan does not know where the delivery sits), costing a retry without it.
 # Upgrade path: enforce in CI, where the party being gated does not control the command.
 # Sets DCWD_S to <text> minus heredoc bodies and quoted strings (each becomes `Q`), so a commit
 # message or PR body that mentions `cd` is not read as one. The quoted script of a `bash|sh|zsh -c`
 # is the exception: it is kept, between `;`, because that is a command line.
 _dcwd_scannable() {
-  local t line out="" here="" ind="" i ch q body n l nl=$'\n'
+  local t line out="" here="" ind="" i ch q body n l d sp rb j m c depth nl=$'\n'
+  local shre='(^|[^[:alnum:]_./-])(bash|sh|zsh|dash|ksh)([[:space:]]+-[[:alnum:]-]+)*[[:space:]]*$'
+  local cre='(^|[^[:alnum:]_./-])(bash|sh|zsh|dash|ksh)([[:space:]]+-[[:alnum:]-]+)*[[:space:]]+-[[:alnum:]]*c[[:space:]]+"?\$\('
   local hre="(^|[^<])<<(-?)[[:space:]]*(['\"]?)([[:alnum:]_]+)\\3"
   local sre='(^|[^[:alnum:]_./-])(bash|sh|zsh|dash|ksh)([[:space:]]+-[[:alnum:]-]+)*[[:space:]]+-[[:alnum:]]*c[[:space:]]+$'
   while IFS= read -r line || [ -n "$line" ]; do
@@ -40,9 +42,11 @@ _dcwd_scannable() {
       continue
     fi
     out+=$line$'\n'
-    # A heredoc opened inside a `$(...)` or backticks keeps its body: it may be a script.
+    # A heredoc body is data, wherever it sits, unless it feeds a shell: `bash <<X`, `sh -s <<X`,
+    # or a `$(...)` that is the argument of `bash -c`. Then it is a script and stays in the scan.
     if [[ $line =~ $hre ]]; then
-      case ${line%%<<*} in *'$('*|*'`'*) ;; *) ind=${BASH_REMATCH[2]}; here=${BASH_REMATCH[4]} ;; esac
+      d=${BASH_REMATCH[2]} q=${BASH_REMATCH[4]} l=${line%%<<*}
+      [[ $l =~ $shre ]] || [[ $l =~ $cre ]] || { ind=$d here=$q; }
     fi
   done <<< "$1"
   t=$out out="" n=${#t}
@@ -70,10 +74,25 @@ _dcwd_scannable() {
           if [ "$q" = '"' ] && [ "${t:i:1}" = '\' ]; then body+=${t:i:2}; i=$((i + 2)); continue; fi
           body+=${t:i:1}; i=$((i + 1))
         done
-        # A `bash -c` script, or a double-quoted body with a command substitution, is a command line.
-        if [[ $out =~ $sre ]] || { [ "$q" = '"' ] && case $body in *'$('*|*'`'*) true ;; *) false ;; esac; }; then
-          out+=";$body;"
-        else out+=Q; fi ;;
+        # A `bash -c` script is a command line. In any other double-quoted body only the `$(...)`
+        # spans are (backticks are Markdown there, not a ceiling worth refusing prose for).
+        if [[ $out =~ $sre ]]; then out+=";$body;"
+        else
+          out+=Q
+          if [ "$q" = '"' ]; then
+            rb=$body
+            while [[ $rb == *'$('* ]]; do
+              rb=${rb#*'$('} depth=1 j=0 m=${#rb}
+              while [ "$j" -lt "$m" ] && [ "$depth" -gt 0 ]; do
+                c=${rb:j:1}
+                [ "$c" = "(" ] && depth=$((depth + 1))
+                [ "$c" = ")" ] && depth=$((depth - 1))
+                j=$((j + 1))
+              done
+              out+=";${rb:0:j};"; rb=${rb:j}
+            done
+          fi
+        fi ;;
       *) out+=$ch ;;
     esac
   done

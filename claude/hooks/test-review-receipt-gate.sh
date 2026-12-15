@@ -724,9 +724,20 @@ for f in \
   "# don't${nl}cd $other && git push" \
   "echo \$'\\''; cd $other && git push; echo \$'\\''" \
   "echo \"\$(cd $other; git push)\"" \
-  "echo \"\`cd $other; git push\`\"" \
-  "bash -c \"\$(cat <<'X'${nl}cd $other; git push${nl}X${nl})\""; do
+  "bash -c \"\$(cat <<'X'${nl}cd $other; git push${nl}X${nl})\"" \
+  "bash <<X${nl}cd $other && git push${nl}X" \
+  "sh -s <<'X'${nl}cd $other; git push${nl}X"; do
   check "refused: ${f:0:40}" "$f" '^deny:.*cannot resolve'
+done
+# Normal use, from an armed session with an APPROVED receipt: prose or a fenced block with a `cd`
+# line in a heredoc body, or `cd` in backticks (Markdown) in a message, is data, so these reach the
+# receipt check and pass it. A backtick command substitution in double quotes is a documented ceiling.
+for f in \
+  "gh pr create --body \"\$(cat <<'EOF'${nl}cd into the repo${nl}EOF${nl})\"" \
+  "gh pr create --body \"\$(cat <<'EOF'${nl}cd ../x && make${nl}EOF${nl})\"" \
+  "git commit -m \"\$(cat <<'EOF'${nl}msg${nl}cd foo${nl}EOF${nl})\" && git push" \
+  "git commit -m \"run \`cd foo\` first\" && git push"; do
+  check "allowed: ${f:0:40}" "$f" '^allow$'
 done
 check "a comment with an apostrophe, no cd: judged normally" "echo hi # don't${nl}git push" '^allow$'
 echo "-- text that merely mentions cd is not a cd, and an unresolvable target only bites in an armed repo"
