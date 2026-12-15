@@ -34,7 +34,7 @@
  */
 
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent"
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs"
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs"
 import { createRequire } from "node:module"
 import { homedir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
@@ -175,14 +175,15 @@ const HEADER_TAG = /#[^\s#./\\:[\]]{0,16}(?=\s*(?:\]|$))/g
  *   PATH_HEADER `^# +(\S.*?)\s*$`), outside fenced code blocks (FENCE `^\s*```` toggles). The fence only gates this
  *   form: another header after a fence line in a body is still read.
  * ecomono: over-matches, accepted. The edit mode is not known to extensions, so in the default sloppy mode a `# `
- * column-0 `# ` line of the text false-blocks the edit when ANY whitespace-separated word of it matches a deny glob,
- * not only a line that is a path (a Markdown heading, or a script comment such as `# load .env`). Upgrade path: parse
- * it only when the session's edit.mode is known to be magic, if omp ever exposes it.
+ * column-0 `# ` line of the text false-blocks the edit when the rest of the line, as one path (a `{ whole }` target:
+ * omp reads it whole, so deny() does not split it into words), matches a deny glob (a Markdown heading, or a script
+ * comment such as `# .env`). Upgrade path: parse it only when the session's edit.mode is known to be magic, if omp
+ * ever exposes it.
  * The tag, the header keyword, brackets, `¶` and quotes become spaces; deny() then also splits on whitespace, so a
  * quoted path with a space is tested whole and in parts.
  */
-function editTargets(input: any): string[] {
-  const out: string[] = []
+function editTargets(input: any): Target[] {
+  const out: Target[] = []
   for (const text of [input.input, input._input]) {
     if (typeof text !== "string") continue
     let fenced = false
@@ -191,7 +192,7 @@ function editTargets(input: any): string[] {
       if (/^\s*```/.test(raw)) fenced = !fenced
       else if (!fenced) {
         const magic = /^# +(\S.*)$/.exec(raw.trimEnd())?.[1] // upstream's lazy `.*?\s*$` is quadratic in JS, this is the same match
-        if (magic !== undefined) out.push(magic)
+        if (magic !== undefined) out.push({ whole: magic })
       }
       const open = /^@@:open\s+(\S.*)$/.exec(line)?.[1]
       if (open !== undefined) {
@@ -334,23 +335,29 @@ function fileMentions(text: string): string[] {
   return [...out]
 }
 
+/** What deny() checks: a text, split into the parts omp may split it into, or a `whole` path, which is never split. */
+type Target = string | { whole: string }
+
 /** A string, or the strings of an array; anything else is ignored. */
 const strings = (v: unknown): string[] =>
   typeof v === "string" ? [v] : Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : []
 
 /**
- * The work one deny() call may spend on text the model supplied: each part pathParts makes (a resolve) and each
- * candidate `candidates` makes (a realpath and a glob match) costs one unit, and a text of more than PATH_MAX
- * bytes, which the OS cannot open, costs the call. The cost of a candidate grows with its component count (realpath
- * walks them), so a per-text cap on `:` cuts does not bound it: 1000 texts of 64 cuts, or 64 cuts of 1000 components
- * each, ran for seconds. The budget is shared by every value, decoded entry and part of the call, and exceeding it
- * fails closed (a `limit` hit) while the parts are being made, so the work before the failure stays linear in the
- * input. 256 units of at most PATH_MAX bytes stay well under a second (docs/DESIGN.md, omp target > Handler contracts).
- * ecomono: a result post-check passes Infinity: omp's own lists (a directory read holds tens of thousands of
- * entries) are no model text, and an entry is a file name or a path the OS holds, so its cost per entry is bounded by
- * PATH_MAX; only PATH_MAX still applies there.
+ * The work one deny() call may spend: a byte budget, MAX_WORK (1 MiB), charged per text. Each part pathParts makes
+ * (a resolve) and each candidate `candidates` makes (a realpath and a glob match) costs its length, at least MIN_COST
+ * (the realpath of a short text costs about what a 256-byte one does), and a text of more than PATH_MAX bytes, which
+ * the OS cannot open, costs the call. A count of units false-blocked ordinary calls (an edit with 20 `# ` comment
+ * lines, 130 headers or a grep of 129 paths), while a per-text cap on `:` cuts did not bound the cost: 1000 texts of
+ * 64 cuts, or 64 cuts of 1000 components each, ran for seconds. The budget is shared by every value, decoded entry
+ * and part of the call, and exceeding it fails closed (a `limit` hit) while the parts are being made, so the work
+ * before the failure stays linear in the input. 1 MiB is 256 candidates of PATH_MAX bytes, about 300 ms
+ * (docs/DESIGN.md, omp target > Handler contracts).
+ * A result post-check (`listed`) charges only what a text costs beyond what omp itself listed: an entry that exists
+ * as-is is the file omp listed or opened, and is checked with no `:`/`?` cuts and no charge; one that does not (a
+ * sqlite selector) is checked as typed text, its own text and candidates free and the parts made from it charged.
  */
-const MAX_WORK = 256
+const MAX_WORK = 1 << 20
+const MIN_COST = 256
 const PATH_MAX = 4096
 const LIMIT = "has too many or too long paths to check"
 class LimitHit extends Error {}
@@ -371,14 +378,15 @@ const tooLong = (text: string): boolean => text.length > PATH_MAX / 3 && Buffer.
  *   before resolving (omp: tools/grep.ts:678, glob.ts:237, ast-grep.ts:190, via pi-tui render/render-utils.ts
  *   toPathList). Each entry is added next to the raw value, whatever the tool: a decode omp would not do only
  *   costs a false block.
- * Every part it makes is charged to `charge` (deny's budget), as it is made: a text that would make thousands of
+ * `o.cuts` off leaves out the `:`/`?` cuts, `o.split` off the split into words (a `whole` target). Every part it makes is
+ * charged to `charge` (deny's budget), the value's own text to `o.chargeOwn`, as it is made: a text that would make thousands of
  * parts stops at the budget, never after a full expansion.
  */
-function pathParts(value: string, charge: Charge): string[] {
+function pathParts(value: string, charge: Charge, o: { cuts: boolean; split: boolean; chargeOwn: Charge }): string[] {
   const parts = new Set<string>()
   const put = (text: string): void => {
     if (parts.has(text)) return
-    charge(text)
+    ;(text === value ? o.chargeOwn : charge)(text)
     parts.add(text)
   }
   const listed = [value]
@@ -394,13 +402,14 @@ function pathParts(value: string, charge: Charge): string[] {
   // only over-matches. The cut is made here, on the raw text: after resolve() a `/../` in a SQLite key (`agent.db:t:a/../b`) would collapse into the path.
   const add = (text: string): void => {
     put(text)
+    if (!o.cuts) return
     for (let i = 1; i < text.length; i++) {
       if ((text[i] === ":" && !text.startsWith("//", i + 1)) || text[i] === "?") put(text.slice(0, i))
     }
   }
   for (const text of listed) {
     add(text)
-    for (const part of text.split(/[;,\s]+/)) if (part) add(part)
+    if (o.split) for (const part of text.split(/[;,\s]+/)) if (part) add(part)
   }
   for (const part of [...parts]) if (part.includes("\\")) put(part.replaceAll("\\", "/"))
   return [...parts]
@@ -486,9 +495,8 @@ function realish(path: string): string {
   // The heads of the path, longest first, up to its root: the first one realpath accepts, and the names it dropped
   // (as walking up one dirname at a time would find them). A head that resolves makes every shorter one resolve, so
   // the first is found by bisection: a missing path of N components costs log N realpath calls, not N, each of which
-  // throws (a 4000-byte path of `a/` made 2000 of them, 17 ms, and one deny() call may hold hundreds).
-  const heads = [path]
-  for (let head = path; dirname(head) !== head; ) heads.push((head = dirname(head)))
+  // throws (a 4000-byte path of `a/` made 2000 of them, 17 ms, and one deny() call may hold hundreds). The whole
+  // path is tried first: an existing one, however deep, then costs the one call.
   const resolves = (head: string): string | undefined => {
     try {
       return realpathSync(head)
@@ -496,6 +504,10 @@ function realish(path: string): string {
       return undefined
     }
   }
+  const whole = resolves(path)
+  if (whole !== undefined) return whole
+  const heads = [path]
+  for (let head = path; dirname(head) !== head; ) heads.push((head = dirname(head)))
   let lo = 0
   let hi = heads.length - 1
   let found = resolves(heads[hi])
@@ -759,9 +771,11 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
     // ecomono: the match is case-sensitive (Bun.Glob has no nocase option), so on a case-insensitive filesystem
     // `~/.SSH/id` or `.ENV` reads the file the glob means and passes. Ceiling: macOS and Windows hosts. Upgrade
     // path: lowercase the candidate and the glob keys on darwin and win32, or omp's tools.restrictedFolders.
-    // `work` is the budget (MAX_WORK for text the model supplied, Infinity for omp's own result lists); a hit with
-    // `limit` set means the budget or PATH_MAX was exceeded, and its `glob` is no glob: callers branch on it.
-    const deny = (ctx: any, values: string[], work: number): { value: string; glob: string; limit?: true } | undefined => {
+    // `work` is the byte budget of the call (MAX_WORK, charged as the comment at MAX_WORK says); a hit with `limit`
+    // set means the budget or PATH_MAX was exceeded, and its `glob` is no glob: callers branch on it. `listed` is for
+    // the paths of a tool result (omp listed or opened them, the model did not type them): an entry that exists
+    // as-is is checked as it is, with no `:`/`?` cuts and no charge, and any other entry is charged for what is made from it.
+    const deny = (ctx: any, targets: Target[], work: number, listed = false): { value: string; glob: string; limit?: true } | undefined => {
       const list = globs(ctx)
       if (!list.some((g) => g.deny)) return undefined
       const lastMatch = (probe: string) => {
@@ -773,16 +787,35 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         })
       }
       const charge: Charge = (text) => {
-        if (--work < 0 || tooLong(text)) throw new LimitHit()
+        work -= Math.max(text.length, MIN_COST)
+        if (work < 0 || tooLong(text)) throw new LimitHit()
+      }
+      const free: Charge = (text) => {
+        if (tooLong(text)) throw new LimitHit()
+      }
+      const existsAsIs = (value: string): boolean => {
+        const path = resolvePart(ctx.cwd, value)
+        if (path === undefined) return false
+        try {
+          lstatSync(path)
+          return true
+        } catch {
+          return false
+        }
       }
       let current = ""
       try {
-        for (const value of values) {
+        for (const target of targets) {
+          const value = typeof target === "string" ? target : target.whole
           current = value
-          for (const part of pathParts(value, charge)) {
+          const literal = listed && existsAsIs(value)
+          const generate = literal ? free : charge
+          const own = listed ? free : charge
+          const parts = pathParts(value, generate, { cuts: !literal, split: typeof target === "string", chargeOwn: own })
+          for (const part of parts) {
             const path = resolvePart(ctx.cwd, part)
             if (path === undefined) continue
-            for (const candidate of candidates(path, charge)) {
+            for (const candidate of candidates(path, part === value ? own : generate)) {
               const real = realish(candidate)
               for (const c of real === candidate ? [candidate] : [candidate, real]) {
                 for (const probe of [c, `${c}/x`]) {
@@ -989,7 +1022,7 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
     // eval.js: false, debug.enabled: false, or omp's tools.restrictedFolders, an approval prompt for any call at
     // or below a listed folder.
     const pathCall = (toolName: string, input: any, ctx: any) => {
-      const values = [...strings(input.path), ...strings(input.paths)]
+      const values: Target[] = [...strings(input.path), ...strings(input.paths)]
       if (toolName === "read" && values.length === 0) drift("read tool_call", "the input has no string path or paths")
       if (toolName === "edit") values.push(...editTargets(input))
       const hit = deny(ctx, values, MAX_WORK)
@@ -1170,7 +1203,7 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           const listed = Array.isArray(d?.displayReadTargets) ? d.displayReadTargets : []
           const targets = [d?.resolvedPath, d?.suffixResolution?.to, ...listed].filter((t): t is string => typeof t === "string")
           if (d?.isDirectory === true && typeof d.resolvedPath === "string") targets.push(...directoryEntries(d.resolvedPath))
-          const hit = deny(ctx, targets, Infinity)
+          const hit = deny(ctx, targets, MAX_WORK, true)
           if (!hit) return undefined
           return withheld(
             hit.limit
@@ -1194,7 +1227,7 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           const dispatches: any[] = Array.isArray(event.details?.toolCommands) ? event.details.toolCommands : []
           for (const dispatch of dispatches) {
             if (dispatch?.tool !== "resolve" && dispatch?.tool !== "reject") continue
-            const hit = deny(ctx, listedPaths(dispatch.inner?.sourceResultDetails), Infinity)
+            const hit = deny(ctx, listedPaths(dispatch.inner?.sourceResultDetails), MAX_WORK, true)
             if (!hit) continue
             return withheld(
               hit.limit
@@ -1210,7 +1243,7 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         // `fileReplacements` and `parseErrors`; its text holds the applied diff lines), which goes through the same deny
         // check as a search result; a match withholds it. Both names are checked.
         if (event?.toolName === "resolve" || event?.toolName === "reject") {
-          const hit = deny(ctx, listedPaths(event.details?.sourceResultDetails), Infinity)
+          const hit = deny(ctx, listedPaths(event.details?.sourceResultDetails), MAX_WORK, true)
           if (!hit) return undefined
           return withheld(
             hit.limit
@@ -1227,7 +1260,7 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         // dropping a security check is the owner's decision. Delete it when omp 18 is no longer supported.
         if (event?.toolName === "write") {
           const xdev = event.details?.xdev
-          const hit = deny(ctx, listedPaths(xdev?.inner?.sourceResultDetails), Infinity)
+          const hit = deny(ctx, listedPaths(xdev?.inner?.sourceResultDetails), MAX_WORK, true)
           if (!hit) return undefined
           return withheld(
             hit.limit
@@ -1265,7 +1298,7 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           if (event.isError !== true && ![d?.files, d?.fileMatches, d?.fileReplacements, d?.hits].some(Array.isArray)) {
             drift(`${event.toolName} tool_result`, "details has no files, fileMatches, fileReplacements or hits array")
           }
-          const hit = deny(ctx, listedPaths(d), Infinity)
+          const hit = deny(ctx, listedPaths(d), MAX_WORK, true)
           if (!hit) return undefined
           return withheld(
             hit.limit

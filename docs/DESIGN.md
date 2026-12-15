@@ -1205,16 +1205,23 @@ typing. Changed upstream, and handled here:
   `?`), which the old cut missed when the selector held a `/`. `pathParts` now also cuts the raw text at each `:` and `?`
   before resolving, which also closes `agent.db:t:a/../b` (a `..` in the key collapsed into the path; present since omp
   18). The cuts, the `;`/`,`/whitespace parts, the decoded JSON-array entries and the candidates of each part all cost a
-  resolve, a realpath and a glob match in the synchronous handler, and the cost of one grows with its component count,
-  so a per-text cap on cuts did not bound it (1000 `paths` entries of 64 cuts, 64 cuts between 1000-component segments
-  and a colon-free 1 MB `;` list each ran for seconds to a minute). One budget per `deny()` call now covers them: at most
-  256 units (a part or a candidate) across all values, and a text over 4096 bytes (PATH_MAX, which the OS cannot open)
-  counts as exceeding it. Exceeding it is a `limit` hit, fail closed, never a dropped cut (a dropped cut could hide a
-  real boundary), made while the parts are generated so the work before it stays linear in the input. Only model-supplied
-  text (the path tools, task mentions, `sourceSession`) gets the 256; omp's own result lists, a directory read's tens of
-  thousands of entries included, are checked without the count and with PATH_MAX. `realish` bisects for the longest
-  resolvable head instead of walking up one component at a time. Measured on the desktop through the handler, every shape
-  above fails closed in under 15 ms, and the worst allowed call (120 entries of 3900 bytes) takes about 250 ms.
+  resolve, a realpath and a glob match in the synchronous handler, and the cost of one grows with its length, so a
+  per-text cap on cuts did not bound it (1000 `paths` entries of 64 cuts, 64 cuts between 1000-component segments and a
+  colon-free 1 MB `;` list each ran for seconds to a minute). One byte budget per `deny()` call now covers them: each
+  part and candidate costs its length (at least 256), 1 MiB in all (256 candidates of 4096 bytes, about 300 ms), shared
+  by every value, and a text over 4096 bytes (PATH_MAX, which the OS cannot open) is over it. Exceeding it is a `limit`
+  hit, fail closed, never a dropped cut (a dropped cut could hide a real boundary), made while the parts are generated
+  so the work before it stays linear in the input. A count of units false-blocked ordinary calls (an edit with 20
+  column-0 `# ` lines, 130 patch headers, a grep of 129 paths), so bytes it is. A magic `# path` header is one path, the
+  rest of the line (edit/magic-sections.ts PATH_HEADER), and is not split into words.
+  Result post-checks are not model-proof by themselves: a model can create files with colon-heavy names and list them
+  (glob, grep, a directory read), so omp's lists are no trusted input either. An entry that exists as-is is the file
+  omp listed or opened and is checked with no `:`/`?` cuts and no charge, as before the cuts existed, so a 10k-entry
+  directory listing passes. An entry that does not exist (a sqlite selector in `displayReadTargets`) is checked as
+  typed text, its own text free and what is made from it (cuts, parts) charged to one budget per result, which
+  withholds the result when exceeded. `realish` tries the whole path, then bisects for the longest resolvable head
+  instead of walking up one component at a time. Measured on the desktop through the handler, each hostile shape above
+  fails closed in about 100 ms or less, and the slowest allowed call (120 entries of 3900 bytes) takes about 270 ms.
   `ast-grep.ts` still sets `details.fileMatches` from every file of the result (now at `:316`, was `:385`);
   `extractFileMentions` differs only in skipping an `@s:` namespace mention, which the extension still checks.
 - Notices: the bash result's trailing lines are now bracketed (`[took 1.23s]`, `[exit code N]`, `[timed out after Ns]`,
