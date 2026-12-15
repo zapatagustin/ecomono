@@ -1125,7 +1125,9 @@ A change to one of the surfaces is caught by one of three nets, in this order of
   per kind and session: a `read` call with no `path`/`paths`, a `task` call with neither `tasks[]` nor `agent`,
   `ctx.agent` without a `kind` or a subagent without a `name`, a spawn without an array `patterns`, a
   non-error search result whose `details` has none of `files`, `fileMatches` and `hits`, a non-error `resolve` /
-  `reject` result (direct, or a bash `toolCommands` dispatch) with no `sourceResultDetails`, and a
+  `reject` result (direct, or an executed exit-0 bash `toolCommands` dispatch) that applies a staged tool
+  (`sourceToolName`, `action: "apply"`) with no `sourceResultDetails` (a reject, "Nothing to reject", or a staged
+  tool whose apply returns no details omits it normally, so only that last one can warn falsely), and a
   `pi.pi.VERSION` that is not a string, and a task `steps` that is not an array of strings (the gates read it all the same).
 - **The mirror table** below, re-diffed on every upgrade.
 
