@@ -18,14 +18,14 @@ seq 1 401 > "$repo/f.txt"; g commit -q -am big
 # MODE=<permission_mode> adds that field to the payload; no decision reads "advisory:<context>".
 decision() {
   local out
-  out=$(cd "$repo" && jq -nc --arg c "$1" --arg pm "${MODE:-}" \
+  out=$(cd "${2:-$repo}" && jq -nc --arg c "$1" --arg pm "${MODE:-}" \
     '{tool_name:"Bash",tool_input:{command:$c}} + (if $pm == "" then {} else {permission_mode:$pm} end)' | "$gate")
   [ -z "$out" ] && { echo allow; return; }
   printf '%s' "$out" \
     | jq -r '(.hookSpecificOutput.permissionDecision // "advisory") + ":" + (.hookSpecificOutput.permissionDecisionReason // .hookSpecificOutput.additionalContext)'
 }
-check() { # check <label> <command> <extended-regex the decision must match>
-  local got; got=$(decision "$2")
+check() { # check <label> <command> <extended-regex the decision must match> [cwd]
+  local got; got=$(decision "$2" "${4:-$repo}")
   if printf '%s' "$got" | grep -Eq "$3"; then echo "ok   $1"; else echo "FAIL $1 — got: ${got:0:120}"; fail=1; fi
 }
 
@@ -42,5 +42,31 @@ MODE=bypassPermissions check "advisory under bypassPermissions"   'git push' '^a
 MODE=bypassPermissions check "advisory reason says the command ran" 'git push' 'ran without a prompt'
 seq 1 10 > "$repo/f.txt"; g commit -q -am small
 check "small diff: silent"                 'git push'      '^allow$'
+
+# The repository measured is the one the command delivers from, not the session's. $repo is
+# small now; $big carries the 401-line diff, so judging `cd $big && ...` in $repo stays silent.
+big="$tmp/big"
+git init -q -b master "$big"
+bg() { git -C "$big" -c user.email=t@t -c user.name=t "$@"; }
+: > "$big/f.txt"; bg add f.txt; bg commit -q -m base
+bg checkout -q -b feat; seq 1 401 > "$big/f.txt"; bg commit -q -am big
+check "cd into the large repo asks"            "cd $big && git push"           '^ask:.*401 changed lines'
+check "cd with a semicolon"                    "cd $big; git push"             '^ask:.*401 changed lines'
+check "quoted path"                            "cd \"$big\" && git push"       '^ask:.*401 changed lines'
+check "relative path"                          'cd ../big && git push'         '^ask:.*401 changed lines'
+check "pushd"                                  "pushd $big && gh pr create"    '^ask:.*401 changed lines'
+check "git -C into the large repo"             "git -C $big push"              '^ask:.*401 changed lines'
+check "large session, cd into the small repo"  "cd $repo && git push"          '^allow$' "$big"
+check "large session, git -C small repo"       "git -C $repo push"             '^allow$' "$big"
+# A target it cannot resolve never prompts: this is a reminder, so it falls back to the session
+# repo and judges the size there, as it always did. Small session: silent. Large session: asks 401.
+for f in 'cd $X && git push' 'cd "$(git rev-parse --show-toplevel)" && git push' 'git push && cd ..' \
+  "echo hi && cd $big && git push" "cd $tmp && git push" "if true; then cd $big; git push; fi" \
+  "time cd $big && git push" "bash -c 'cd $big && git push'" "sh -c \"cd $big; git push\""; do
+  check "unresolvable, small session: silent: ${f:0:30}" "$f" '^allow$'
+  check "unresolvable, large session: measured there: ${f:0:30}" "$f" '^ask:.*401 changed lines' "$big"
+done
+check "cd mentioned in a quoted message is not a cd" "git commit -m 'a; cd b' && git push" '^allow$'
+MODE=bypassPermissions check "unresolvable, large session: advisory" 'cd $X && git push' '^advisory:.*401' "$big"
 
 exit $fail

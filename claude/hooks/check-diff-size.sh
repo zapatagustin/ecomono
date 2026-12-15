@@ -15,9 +15,22 @@ cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // ""')
 mode=$(printf '%s' "$input" | jq -r '.permission_mode // ""')
 
 case "$cmd" in
-  *"git push"*|*"gh pr create"*|*glab*"mr create"*|*glab*"mr new"*) ;;
+  *"git push"*|*"git -C "*" push"*|*"gh pr create"*|*glab*"mr create"*|*glab*"mr new"*) ;;
   *) exit 0 ;;
 esac
+
+# Measure the repository the delivery runs from (`cd X && ...`, `git -C X push`), not the session's.
+. "$(dirname "$(readlink -f "$0")")/delivery-cwd.sh" 2>/dev/null || exit 0
+cdirs=()
+cre='git(([[:space:]]+-C[[:space:]]+[^[:space:];&|]+)+)[[:space:]]+push'
+if [[ $cmd =~ $cre ]]; then
+  read -ra ct <<< "${BASH_REMATCH[1]//[\"\']/}"
+  for ((k = 0; k < ${#ct[@]}; k++)); do [ "${ct[k]}" = -C ] && cdirs+=("${ct[k + 1]}"); done
+fi
+# ecomono: a reminder never prompts because it could not resolve the target: fall back to the
+# session repo and judge the size there, as it always did.
+session_dir=$PWD
+delivery_cwd "$cmd" "${cdirs[@]}" || cd "$session_dir" || exit 0
 
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
 

@@ -667,5 +667,106 @@ rm -rf "$outside"
 [ -z "$out" ] && echo "ok   outside a git repo fails open" || { echo "FAIL non-repo blocked"; fail=1; }
 
 echo
+echo "-- the repository judged is the one the command delivers from, not the session's"
+# Two armed repos: $repo (session, APPROVED receipt) and $other (no receipt). A delivery that
+# changes directory first must be judged where it runs. Judged in the session repo, a push
+# from $other rides on $repo's receipt, and a correct push from a reviewed repo is refused from
+# an unreviewed session. Every refusal below must be a refusal about $other, not a pass by luck.
+mkfeat() { # mkfeat <dir>: armed repo on a feature branch with one change and no receipt
+  mkdir -p "$1"; git -C "$1" init -q -b master .
+  git_c "$1" commit -q --allow-empty -m base
+  git -C "$1" checkout -q -b work
+  printf 'other\n' > "$1/o.txt"; git -C "$1" add o.txt; git_c "$1" commit -q -m change
+  mkdir -p "$1/.git/ecomono/receipts"; : > "$1/.git/ecomono/review-mode"
+}
+other="$tmproot/other"; mkfeat "$other"
+mkdir -p "$tmproot/home"; mkfeat "$tmproot/home/proj"
+mkdir -p "$tmproot/plain"; mkdir -p "$tmproot/sp ace"; mkfeat "$tmproot/sp ace/r"
+arm; rm -f "$receipts"/*; receipt APPROVED "$(subject_hash)"
+check "baseline: the session repo is approved"           'git push'                         '^allow$'
+check "cd into the unreviewed repo is refused"           "cd $other && git push"            '^deny:.*no review receipt'
+check "cd with a semicolon"                              "cd $other; git push"              '^deny:.*no review receipt'
+check "double-quoted path"                               "cd \"$other\" && git push"        '^deny:.*no review receipt'
+check "single-quoted path"                               "cd '$other' && git push"          '^deny:.*no review receipt'
+check "quoted path with a space"                         "cd \"$tmproot/sp ace/r\" && git push" '^deny:.*no review receipt'
+check "relative path from the session cwd"               'cd ../other && git push'          '^deny:.*no review receipt'
+check "relative path, gh pr create"                      'cd ../other && gh pr create --fill' '^deny:.*no review receipt'
+HOME="$tmproot/home" check "tilde path"                  'cd ~/proj && git push'            '^deny:.*no review receipt'
+check "pushd"                                            "pushd $other && git push"         '^deny:.*no review receipt'
+check "git -C into the unreviewed repo"                  "git -C $other push"               '^deny:.*no review receipt'
+check "git -C relative"                                  'git -C ../other push'             '^deny:.*no review receipt'
+check "cd then git -C composes"                          "cd $tmproot && git -C other push" '^deny:.*no review receipt'
+# The other direction: an unreviewed session must not refuse a push from a reviewed repo.
+check "reviewed target from an unreviewed session"       "cd $repo && git push"             '^allow$' "$other"
+check "git -C reviewed target from an unreviewed session" "git -C $repo push"               '^allow$' "$other"
+check "cd into the session repo itself"                  "cd $repo && git push"             '^allow$'
+check "cd then a read-only git command"                  "cd $other && git status"          '^allow$'
+echo "-- a directory the gate cannot resolve statically is refused, not judged in the session repo"
+check "variable target"                                  'cd $SOMEWHERE && git push'        '^deny:.*cannot resolve'
+check "command substitution target"                      'cd $(mktemp -d) && git push'      '^deny:.*cannot resolve'
+check "backtick target"                                  'cd `pwd` && git push'             '^deny:.*cannot resolve'
+check "git -C with a variable"                           'git -C $SOMEWHERE push'           '^deny:.*cannot resolve'
+check "tilde-user target"                                'cd ~root && git push'             '^deny:.*cannot resolve'
+check "cd that is not leading"                           "echo hi && cd $other && git push" '^deny:.*cannot resolve'
+check "second cd is not leading"                         "cd $other && cd $repo && git push" '^deny:.*cannot resolve'
+check "cd in a subshell"                                 "(cd $other && git push)"          '^deny:.*cannot resolve'
+check "cd with || is not a hoist"                        "cd $other || exit 1; git push"    '^deny:.*cannot resolve'
+check "cd into a missing directory"                      "cd $tmproot/nope && git push"     '^deny:.*cannot resolve'
+check "cd into a directory that is not a repo"           "cd $tmproot/plain && git push"    '^deny:.*cannot resolve'
+MODE=bypassPermissions check "unresolvable still denies under bypassPermissions" 'cd $X && git push' '^deny:'
+echo "-- shell keywords and prefixes before cd, and a cd inside a bash -c script, are not leading"
+for f in \
+  "if true; then cd $other; git push; fi" \
+  "for d in $other; do cd \$d && git push; done" \
+  "time cd $other && git push" \
+  "! cd $other && git push" \
+  "command cd $other && git push" \
+  "builtin cd $other && git push" \
+  "bash -c 'cd $other && git push'" \
+  "sh -c \"cd $other; git push\"" \
+  "bash -lc 'cd $other && gh pr create --fill'"; do
+  check "refused: ${f:0:50}" "$f" '^deny:.*cannot resolve'
+done
+echo "-- a comment, \$'..', or a command substitution inside double quotes must not hide a cd"
+nl=$'\n'
+for f in \
+  "echo hi # don't${nl}cd $other && git push" \
+  "# don't${nl}cd $other && git push" \
+  "echo \$'\\''; cd $other && git push; echo \$'\\''" \
+  "echo \"\$(cd $other; git push)\"" \
+  "bash -c \"\$(cat <<'X'${nl}cd $other; git push${nl}X${nl})\"" \
+  "bash <<X${nl}cd $other && git push${nl}X" \
+  "sh -s <<'X'${nl}cd $other; git push${nl}X"; do
+  check "refused: ${f:0:40}" "$f" '^deny:.*cannot resolve'
+done
+# Normal use, from an armed session with an APPROVED receipt: prose or a fenced block with a `cd`
+# line in a heredoc body, or `cd` in backticks (Markdown) in a message, is data, so these reach the
+# receipt check and pass it. A backtick command substitution in double quotes is a documented ceiling.
+for f in \
+  "gh pr create --body \"\$(cat <<'EOF'${nl}cd into the repo${nl}EOF${nl})\"" \
+  "gh pr create --body \"\$(cat <<'EOF'${nl}cd ../x && make${nl}EOF${nl})\"" \
+  "git commit -m \"\$(cat <<'EOF'${nl}msg${nl}cd foo${nl}EOF${nl})\" && git push" \
+  "git commit -m \"run \`cd foo\` first\" && git push"; do
+  check "allowed: ${f:0:40}" "$f" '^allow$'
+done
+check "a comment with an apostrophe, no cd: judged normally" "echo hi # don't${nl}git push" '^allow$'
+echo "-- text that merely mentions cd is not a cd, and an unresolvable target only bites in an armed repo"
+# $unarmed never armed review mode: at baseline every one of these exited 0. $other is armed with no
+# receipt, so the same lines must still be refused there (by the receipt or by the unresolvable target).
+unarmed="$tmproot/unarmed"; mkfeat "$unarmed"; rm -f "$unarmed/.git/ecomono/review-mode"
+nl=$'\n'
+while IFS='|' read -r label cmd want; do
+  cmd=${cmd//@@/$nl}
+  check "unarmed allows: $label" "$cmd" '^allow$' "$unarmed"
+  check "armed refuses:  $label" "$cmd" "$want" "$other"
+done <<EOF
+cd inside a quoted commit message|git commit -m 'a; cd b' && git push|^deny:.*no review receipt
+cd line in a heredoc body|git commit -F - <<'EOT'@@fix@@cd foo@@EOT@@git push|^deny:.*no review receipt
+cd line in a quoted PR body|gh pr create --body "x@@cd foo@@y"|^deny:.*no review receipt
+variable target|cd "\$REPO" && git push|^deny:.*cannot resolve
+target is not a repo|cd $tmproot/plain && gh pr create -R o/r|^deny:.*cannot resolve
+EOF
+
+echo
 if [ "$fail" -eq 0 ]; then echo "review-receipt-gate: all cases passed"; fi
 exit $fail

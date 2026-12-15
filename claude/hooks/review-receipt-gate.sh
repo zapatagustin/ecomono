@@ -93,6 +93,8 @@ set -uo pipefail
 [ "${ECOMONO_ALLOW_UNREVIEWED_PUSH:-0}" = "1" ] && exit 0
 
 command -v jq >/dev/null 2>&1 || exit 0
+# Where the delivery runs, which is not always the session's directory: see delivery-cwd.sh.
+. "$(dirname "$(readlink -f "$0")")/delivery-cwd.sh" 2>/dev/null || exit 0
 
 input=$(cat)
 cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null) || exit 0
@@ -194,6 +196,7 @@ norm=$(printf '%s' "$norm" | sed 's/[;&|()<>]/ & /g')
 read -ra tok <<< "$norm"
 delivery=""
 pending=""
+cdirs=()
 i=0
 while [ "$i" -lt "${#tok[@]}" ]; do
   case "${tok[$i]}" in
@@ -202,12 +205,14 @@ while [ "$i" -lt "${#tok[@]}" ]; do
     glab|*/glab) prog=glab ;;
     *) i=$((i + 1)); continue ;;
   esac
+  cdirs=()
   # Skip global flags to reach the subcommand. The first group takes a separate value
   # argument; anything else starting with `-` is self-contained (`--git-dir=x`, `--bare`).
   j=$((i + 1))
   while [ "$j" -lt "${#tok[@]}" ]; do
     case "${tok[$j]}" in
-      -c|-C|--git-dir|--work-tree|--namespace|--exec-path|-R|--repo) j=$((j + 2)) ;;
+      -C) cdirs+=("${tok[$((j + 1))]:-}"); j=$((j + 2)) ;;
+      -c|--git-dir|--work-tree|--namespace|--exec-path|-R|--repo) j=$((j + 2)) ;;
       -*) j=$((j + 1)) ;;
       *) break ;;
     esac
@@ -231,6 +236,29 @@ while [ "$i" -lt "${#tok[@]}" ]; do
   i=$((j + 1))
 done
 [ -n "$delivery" ] || [ -n "$pending" ] || exit 0
+
+# Judge the repository the command delivers from, not the session's: `cd X && <delivery>` and
+# `git -C X push` run in X. A directory that cannot be resolved from the text is refused outright;
+# judging the session repo instead is how an unreviewed push rode on a reviewed session. A command
+# that is only a possible delivery (an alias candidate) is not worth a refusal: it stands down.
+[ -n "$delivery" ] || cdirs=()
+session_dir=$PWD
+if ! delivery_cwd "$joined" "${cdirs[@]}"; then
+  [ -n "$delivery" ] || exit 0
+  # Review mode is off by default: with the target unknown, only an armed SESSION repo is refused.
+  # An unarmed one keeps the baseline (allow), so a `cd "$X" && ...` cannot lock out a user who
+  # never armed anything.
+  cd "$session_dir" || exit 0
+  sgit=$(git rev-parse --git-common-dir 2>/dev/null) && sgit=$(cd "$sgit" 2>/dev/null && pwd) && [ -f "$sgit/ecomono/review-mode" ] || exit 0
+  reason="Refusing this delivery: this gate cannot resolve which repository it runs from, so it cannot look for a receipt. $DCWD_ERR
+
+Run it from the repository itself: \`cd <path>\` as its own earlier command, then the delivery, or a literal \`git -C <path>\`. If the gate is wrong, ask the user to re-run it as \`ECOMONO_ALLOW_UNREVIEWED_PUSH=1 <command>\`."
+  jq -nc --arg r "$reason" '{
+    hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r, additionalContext: $r},
+    systemMessage: "⛔ Push blocked — cannot resolve which repository it runs from."
+  }'
+  exit 0
+fi
 
 # The printed value, not the exit status: in a bare repository this command prints `false`
 # and still exits 0, so the usual `>/dev/null || exit 0` idiom does not exclude one.

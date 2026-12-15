@@ -153,7 +153,9 @@ export default {
       // `workdir`: a silent allow when the location was unarmed and the workdir target
       // was armed, and a wrong approval the other way round. So the workdir is resolved
       // the same way here. Claude Code's Bash tool has no per-call cwd override, which
-      // is why the shell hook this plugin shells out to needs no equivalent.
+      // is why the shell hook this plugin shells out to needs no equivalent. A `cd X &&` or
+      // `git -C X` INSIDE the command is resolved by the script itself (delivery-cwd.sh), from
+      // this cwd.
       //
       // ecomono: a copy of `resolvePath` (opencode core `file-access.ts`), minus its
       // Windows path normalisation. `OPENCODE_TEST_HOME ?? homedir()` is opencode's own

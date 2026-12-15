@@ -496,6 +496,20 @@ while [ "$(ls "${d}" | wc -l)" -lt ${n} ] && [ $i -lt 100 ]; do sleep 0.05; i=$(
     const off = setup({ hooksDir: real }, { cwd: repoWith(false) })
     assert.equal(await off.fire("tool_call", bash("git push"), off.ctx), undefined)
 
+    // omp hoists a leading `cd X &&` into the working directory, so the gates judge X, not ctx.cwd: a delivery
+    // from an armed repo is refused from an unarmed session, and one from an unarmed repo is not refused from
+    // an armed session. A target the gate cannot resolve statically is refused from an armed session (an unarmed
+    // one keeps the baseline), never judged in the session repo.
+    const armedDir = repoWith(true)
+    const offDir = repoWith(false)
+    const rc = await off.fire("tool_call", bash(`cd ${armedDir} && git push`), off.ctx)
+    assert.equal(rc?.block, true)
+    assert.match(rc.reason, /Review mode is armed/)
+    assert.equal(await armed.fire("tool_call", bash(`cd ${offDir} && git push`), armed.ctx), undefined)
+    const ru = await armed.fire("tool_call", bash("cd $SOMEWHERE && git push"), armed.ctx)
+    assert.equal(ru?.block, true)
+    assert.match(ru.reason, /cannot resolve/)
+
     // Headless, a credential path is an ask, which blocks; the command is event input only and never runs.
     const secret = setup({ hooksDir: real })
     const rs = await secret.fire("tool_call", bash("cat ~/.ssh/id_rsa"), secret.ctx)

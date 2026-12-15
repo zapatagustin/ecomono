@@ -1081,7 +1081,8 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
       // ecomono: inert since omp 19.3.0, which removed the bash `cwd` parameter (the field is always absent, so every
       // call is judged on ctx.cwd). Kept on purpose, not removed: dropping a check is the owner's decision. What
       // replaced it, a leading `cd <dir> && ...` that omp hoists into the working directory (tools/bash.ts:2032-2051),
-      // is not read here: the delivery gates judge ctx.cwd whatever directory the command ends up running in.
+      // is not read here but by the gate scripts themselves, which get the raw command: claude/hooks/delivery-cwd.sh
+      // resolves that `cd` (and `git -C`) from ctx.cwd and judges the repository the delivery really runs in.
       const raw = typeof input.cwd === "string" ? input.cwd : ""
       const cwd = (raw ? ompPath(ctx.cwd, raw) : undefined) ?? ctx.cwd
       return runGates(["secret-access-gate", "check-diff-size", "review-receipt-gate"], command, cwd, ctx)
