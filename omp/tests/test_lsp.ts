@@ -252,7 +252,19 @@ const refusalLog = () => {
   await call({ action: "frobnicate" })
   const added = refusalLog().slice(n)
   assert.equal(added.length, 4, "one line per refusal")
-  for (const [i, a] of ["hover", "request", "definition", "frobnicate"].entries()) assert.match(added[i], new RegExp(`lsp refused: ${a}\\b`))
+  for (const [i, a] of ["hover", "request", "definition", "frobnicate"].entries()) assert.match(added[i], new RegExp(`lsp refused: "?${a}\\b`))
+}
+{
+  // an unknown action is model-issued: it is logged JSON-quoted and cut, so it can neither forge a log line nor flood it
+  const f = join(process.env.XDG_STATE_HOME!, "ecomono", "ecomono.log")
+  const lines = () => (existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean) : [])
+  const n = lines().length
+  const r = await call({ action: "x\n2026-01-01T00:00:00.000Z lsp refused: forged" + "y".repeat(10000) })
+  assert.equal(r?.block, true)
+  const added = lines().slice(n)
+  assert.equal(added.length, 1, "one line per refusal, none forged")
+  assert.ok(added[0].length < 300, `bounded log line, got ${added[0].length} chars`)
+  assert.ok(!r.reason.includes("\n") && r.reason.length < 300, "bounded single-line reason")
 }
 {
   // a realistic 2000-location references result: code context lines full of dotted code words are not withheld

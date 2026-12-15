@@ -1164,8 +1164,10 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
     const lspCall = (input: any, ctx: any) => {
       const rawAction = input?.action
       if (typeof rawAction !== "string" || !LSP_ACTIONS.has(rawAction.toLowerCase())) {
-        drift("lsp action", `action is ${JSON.stringify(rawAction)}, not one of the ${LSP_ACTIONS.size} omp ${OMP_TESTED} knows`, "the call is refused")
-        return refuseLsp(String(rawAction), "is not an lsp action this gate knows, so its targets are unknown")
+        // Model-issued: JSON-quoted so a newline cannot forge a log line, and cut so it cannot flood the log.
+        const label = String(JSON.stringify(rawAction)).slice(0, 64)
+        drift("lsp action", `action is ${label}, not one of the ${LSP_ACTIONS.size} omp ${OMP_TESTED} knows`, "the call is refused")
+        return refuseLsp(label, "is not an lsp action this gate knows, so its targets are unknown")
       }
       const action = rawAction.toLowerCase()
       const refuse = (why: string) => refuseLsp(action, why)
