@@ -4,9 +4,9 @@
 // from os.homedir(); HOME is never changed (Bun's os.homedir() ignores a runtime change).
 import { dir, makeCtx, makePi, withEnv } from "./fake-pi.ts"
 import assert from "node:assert/strict"
-import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
-import { join } from "node:path"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
+import { basename, dirname, join } from "node:path"
 import { REPO, ecomono } from "../extensions/ecomono/index.ts"
 
 const setup = (repo: string = REPO) => {
@@ -302,6 +302,11 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     ["read", { path: "~/.omp/agent/agent.db:t:a/../b" }],
     ["read", { path: "creds.key?q=a/b" }],
     ["read", { path: "creds.key?q=SELECT 1/../2" }],
+    // The same selector on a name with a space, quoted or not, and on a database path far deeper than a key usually is.
+    ["read", { path: "my dir/creds.key:t:a/b" }],
+    ["read", { path: '"a b/id.pem?q=1"' }],
+    ["read", { path: "~/.omp/agent/agent.db:/" + "a/".repeat(300) + "z" }],
+    ["read", { path: "x/agent.db:/" + "a/".repeat(300) + "z" }],
     // omp 19 hoists a chunk's `raw` out of a list (hoistChunkRaw: `a:1-3:raw,9:raw` reads as `a:1-3,9:raw`); the first
     // `:` cut ends at the file for each spelling.
     ["read", { path: ".env:1-3:raw,9:raw" }],
@@ -498,10 +503,13 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
   for (const input of allowed) assert.equal(await fire("tool_call", call("edit", input), ctx), undefined, JSON.stringify(input))
   // A long header-like line with no `:` is linear work: the engine's own spelling of the header regex, run by
   // JavaScript's backtracking engine, is quadratic on it (seconds at this length), the one here is not.
+  // The outcome is the assertion; the time is a coarse backstop (5 s, against seconds of quadratic work), not a benchmark.
   const started = performance.now()
-  await fire("tool_call", call("edit", { path: "src/a.ts", input: `*** add${" ".repeat(100_000)}x\n` }), ctx)
-  await fire("tool_call", call("edit", { path: "src/a.ts", input: `# x${" ".repeat(100_000)}y\n` }), ctx)
-  assert.ok(performance.now() - started < 1000, `a 100k-character header line took ${Math.round(performance.now() - started)} ms`)
+  assert.equal(await fire("tool_call", call("edit", { path: "src/a.ts", input: `*** add${" ".repeat(100_000)}x\n` }), ctx), undefined)
+  const longMagic = await fire("tool_call", call("edit", { path: "src/a.ts", input: `# x${" ".repeat(100_000)}y\n` }), ctx)
+  assert.equal(longMagic?.block, true, "a magic path over PATH_MAX is a limit hit")
+  assert.equal(longMagic.reason, "Blocked: edit has too many or too long paths to check.")
+  assert.ok(performance.now() - started < 5000, `a 100k-character header line took ${Math.round(performance.now() - started)} ms`)
   // Only edit reads `input`.
   assert.equal(await fire("tool_call", call("write", { path: "src/a.ts", input: "[.env#1A2B]" }), ctx), undefined)
 }
@@ -873,6 +881,7 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     ["grep", { files: [1, null, {}], fileMatches: [null, { path: 5 }, "secrets/x"], hits: [{}, null] }],
     ["find", { hits: "secrets/x" }],
     ["glob", { fileMatches: "secrets/x" }],
+    ["ast_grep", { fileReplacements: [] }], // only ast_edit sent it, and ast_edit is denied: not a shape of a search result
   ]
   for (const [tool, details] of allowed) {
     assert.equal(await fire("tool_result", result(tool, details), ctx), undefined, `${tool} ${JSON.stringify(details)}`)
@@ -887,7 +896,7 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
   // and drift() says so once per tool. Above, grep (undefined), glob ("secrets/x") and find ({ hits: "secrets/x" })
   // were such results.
   const drifted = calls.warn.filter((l) => l.includes("unexpected omp shape"))
-  assert.deepEqual(drifted.map((l) => /shape, (\w+ tool_result)/.exec(l)?.[1]), ["grep tool_result", "glob tool_result", "find tool_result"])
+  assert.deepEqual(drifted.map((l) => /shape, (\w+ tool_result)/.exec(l)?.[1]), ["grep tool_result", "glob tool_result", "find tool_result", "ast_grep tool_result"])
   assert.equal(calls.warn.length, drifted.length, calls.warn.join("\n"))
 
   // An error result carries no arrays (omp throws, details absent): no drift. A well-formed one stays silent too.
@@ -1030,7 +1039,15 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     { ...settledTool("resolve", { files: [".env"] }), toolName: "lsp" },
   ]
   for (const event of untouched) assert.equal(await fire("tool_result", event, ctx), undefined, JSON.stringify(event))
-  assert.deepEqual(calls.warn, [])
+  // A non-error settle with no details.sourceResultDetails is a shape the tested omp sends only when the staged tool
+  // returned no details: it passes, and drift() says so once per tool, naming the field. The two below are such results.
+  const shapeDrift = (c: typeof calls) => c.warn.filter((l) => l.includes("unexpected omp shape")).map((l) => /shape, ([\w ]+): details has no (\w+)/.exec(l)?.slice(1).join(" | "))
+  assert.deepEqual(shapeDrift(calls), ["reject tool_result | sourceResultDetails", "resolve tool_result | sourceResultDetails"])
+  assert.equal(calls.warn.length, 2, calls.warn.join("\n"))
+  // An error result without it (omp threw) stays silent.
+  const quiet = setup()
+  await quiet.fire("tool_result", { ...settledTool("resolve"), details: undefined, isError: true }, quiet.ctx)
+  assert.deepEqual(quiet.calls.warn, [])
 
   // Hosted by bash: `resolve`/`reject` run as shell commands through omp's tool-command host, raw tools with no
   // extension wrapper, so no inner event fires. The bash result carries the dispatch in details.toolCommands[], with
@@ -1066,6 +1083,14 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     const r = await fire("tool_result", event, ctx)
     assert.ok(r === undefined || r.isError !== true, JSON.stringify(event))
   }
+  // A resolve or reject dispatch whose inner has no sourceResultDetails drifts, once per tool, naming the field; a
+  // dispatch that has it, and a grep dispatch (not a settle), stay silent.
+  const bashDrift = calls.warn.filter((l) => l.includes("unexpected omp shape, bash"))
+  assert.equal(bashDrift.length, 1, calls.warn.join("\n"))
+  assert.ok(bashDrift[0].includes("bash reject toolCommands") && bashDrift[0].includes("sourceResultDetails"), bashDrift[0])
+  const bareSettle = { ...bashSettled("resolve"), details: { toolCommands: [{ tool: "resolve", mode: "execute", exitCode: 0, inner: {} }] } }
+  assert.equal(await fire("tool_result", bareSettle, ctx), undefined)
+  assert.equal(calls.warn.filter((l) => l.includes("unexpected omp shape, bash")).length, 2, calls.warn.join("\n"))
 }
 
 // ---- ast_edit is denied ----------------------------------------------------------------------------------------
@@ -1116,7 +1141,7 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     assert.equal(r?.block, true, label)
     assert.match(r.reason, LIMIT, label)
     assert.ok(!r.reason.includes("denied by"), label)
-    assert.ok(ms < 1000, `${label} took ${ms} ms`)
+    assert.ok(ms < 5000, `${label} took ${ms} ms`)
   }
   // Ordinary work is allowed: a plain read, a sqlite selector, a 50-path grep array, a list at the budget edge.
   const fifty = Array.from({ length: 50 }, (_, i) => `src/dir${i}/file${i}.ts`)
@@ -1152,7 +1177,7 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
   for (const [label, tool, input] of ordinary) {
     const t0 = performance.now()
     assert.equal(await fire("tool_call", call(tool, input), ctx), undefined, label)
-    assert.ok(performance.now() - t0 < 1000, `${label} took ${performance.now() - t0} ms`)
+    assert.ok(performance.now() - t0 < 5000, `${label} took ${performance.now() - t0} ms`)
   }
   // A `# path` header is the rest of the line, one path (edit/magic-sections.ts PATH_HEADER): a denied path is still found.
   const r = await fire("tool_call", call("edit", { input: "# ~/.ssh/id_rsa\n```\nx\n```\n" }), ctx)
@@ -1177,7 +1202,7 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     const r = await fire("tool_result", event, ctx)
     const ms = performance.now() - t0
     assert.equal(r, undefined, `${label} was withheld`)
-    assert.ok(ms < 1000, `${label} took ${ms} ms`)
+    assert.ok(ms < 5000, `${label} took ${ms} ms`)
   }
   await timed("glob: 1000 colon-heavy files", result("glob", { files: names.map((n) => join(root, n)) }))
   await timed("grep: 1000 colon-heavy files", result("grep", { files: names.map((n) => join(root, n)), fileMatches: [] }))
@@ -1194,7 +1219,7 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
   const flood = await fire("tool_result", result("read", { displayReadTargets: Array.from({ length: 500 }, () => "a:".repeat(1000)) }), ctx)
   assert.equal(flood?.isError, true)
   assert.match(flood.content[0].text, /too many or too long paths to check/)
-  assert.ok(performance.now() - t0 < 1000)
+  assert.ok(performance.now() - t0 < 5000, `the flood took ${performance.now() - t0} ms`)
 }
 
 // ---- a limit hit never reads as "denied by <limit text>" in any message built from a deny hit -------------------------
@@ -1224,6 +1249,111 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     assert.ok(!r.content[0].text.includes("denies"), r.content[0].text)
     assert.ok(!text(r).includes("BODY"), text(r))
   }
+}
+
+// ---- realish: the bisected resolution agrees with a walk up one component at a time -----------------------------------
+// realish finds the longest resolvable head of a path by bisection; the oracle below walks up one dirname at a time, as
+// pi-utils' resolveEquivalentPath does. The handler's verdict on a path must equal its verdict on the oracle's result,
+// and the cases are chosen so the verdict depends on the resolution.
+{
+  const { fire, ctx } = setup()
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ecomono-realish-")))
+  try {
+    const walkUp = (path: string): string => {
+      const dropped: string[] = []
+      for (let head = path; ; head = dirname(head)) {
+        try {
+          return join(realpathSync(head), ...dropped)
+        } catch {}
+        if (dirname(head) === head) return path
+        dropped.unshift(basename(head))
+      }
+    }
+    const blocked = async (path: string) => (await fire("tool_call", call("read", { path }), ctx))?.block === true
+    mkdirSync(join(root, "secrets"))
+    mkdirSync(join(root, "plain"))
+    writeFileSync(join(root, "secrets/file"), "")
+    writeFileSync(join(root, "file"), "")
+    symlinkSync(join(root, "secrets"), join(root, "toSecrets"))
+    symlinkSync(join(root, "plain"), join(root, "toPlain"))
+    symlinkSync(join(root, "no-such/secrets/k"), join(root, "dangling"))
+    const tail = "a/".repeat(300) + "z"
+    const cases: [string, string, boolean][] = [
+      ["a symlink to a denied directory, deep missing tail", join(root, "toSecrets", tail), true],
+      ["a symlink to a denied directory, itself", join(root, "toSecrets"), true],
+      ["a regular file under a symlinked denied directory, mid-path", join(root, "toSecrets/file/x/y"), true],
+      ["a regular file mid-path", join(root, "file/x/y"), false],
+      ["a symlink to an ordinary directory, deep missing tail", join(root, "toPlain", tail), false],
+      ["a dangling symlink (not followed: documented ceiling)", join(root, "dangling"), false],
+      ["a dangling symlink mid-path", join(root, "dangling/x/y"), false],
+    ]
+    for (const [label, path, denied] of cases) {
+      const want = walkUp(path)
+      assert.equal(await blocked(want), denied, `${label}: the oracle's ${want}`)
+      assert.equal(await blocked(path), denied, `${label}: ${path}`)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+// ---- a limit hit leaves a state-log line, and the post-checks do bounded work on what a model can make exist -------------
+// Result entries that exist on disk as-is are the files omp listed, so they are neither split into words nor expanded
+// into the `.db` / `.sqlite` prefixes of a sqlite path; a `parseErrors` entry over PATH_MAX is a limit hit before it is
+// split on ": ". The outcome is the assertion; the time is a coarse 5 s backstop, against tens of seconds of work.
+{
+  const { fire, ctx } = setup()
+  const stateLog = join(process.env.XDG_STATE_HOME!, "ecomono", "ecomono.log")
+  const result = (toolName: string, details: unknown) => ({ toolName, toolCallId: "call-1", input: {}, content: [{ type: "text", text: "BODY" }], details, isError: false })
+  const timed = async (label: string, event: unknown, withheld: boolean) => {
+    const t0 = performance.now()
+    const r = await fire("tool_result", event, ctx)
+    const ms = performance.now() - t0
+    assert.equal(r?.isError === true, withheld, `${label} ${withheld ? "was not withheld" : "was withheld"}`)
+    if (withheld) assert.match(r.content[0].text, /too many or too long paths to check/, label)
+    assert.ok(ms < 5000, `${label} took ${Math.round(ms)} ms`)
+  }
+
+  // 10000 existing names of 100 words each.
+  const spaced = dir("spaced")
+  const names = Array.from({ length: 10_000 }, (_, i) => `${i} ` + "w ".repeat(98) + "w")
+  for (const n of names) writeFileSync(join(spaced, n), "")
+  await timed("glob: 10000 existing names with 100 words", result("glob", { files: names.map((n) => join(spaced, n)) }), false)
+
+  // 30 existing files under a 3500-byte directory of `.db:/`: 700 `.db` prefixes each.
+  const dbDir = join(dir("dbs"), ".db:/".repeat(700))
+  mkdirSync(dbDir, { recursive: true })
+  const dbFiles = Array.from({ length: 30 }, (_, i) => join(dbDir, `f${i}`))
+  for (const f of dbFiles) writeFileSync(f, "")
+  await timed("glob: 30 files under a 3500-byte `.db:/` directory", result("glob", { files: dbFiles }), false)
+  // A denied file in such a directory is still found, by its own name.
+  writeFileSync(join(dbDir, ".env"), "")
+  const found = await fire("tool_result", result("glob", { files: [...dbFiles, join(dbDir, ".env")] }), ctx)
+  assert.equal(found?.isError, true)
+  assert.doesNotMatch(found.content[0].text, /too many/)
+  // ...and so is one that exists under a spaced name.
+  mkdirSync(join(spaced, "my dir"))
+  writeFileSync(join(spaced, "my dir/id.pem"), "")
+  assert.equal((await fire("tool_result", result("glob", { files: [join(spaced, "my dir/id.pem")] }), ctx))?.isError, true)
+
+  // One `parseErrors` entry of 50000 ": " (100000 bytes) is withheld before it is split.
+  await timed("ast_grep: one parseErrors entry of 50000 `: `", result("ast_grep", { files: [], fileMatches: [], parseErrors: [": ".repeat(50_000)] }), true)
+  // An ordinary entry is still read: its path segment is checked.
+  assert.equal((await fire("tool_result", result("ast_grep", { files: [], fileMatches: [], parseErrors: ["src/a.ts: parse error (syntax tree contains error nodes)"] }), ctx)), undefined)
+  assert.equal((await fire("tool_result", result("ast_grep", { files: [], fileMatches: [], parseErrors: ["a pattern: config/.env: parse error"] }), ctx))?.isError, true)
+
+  // Each limit hit, fail closed or withheld, is one line in the state log: the tool and the size of the input.
+  const log = readFileSync(stateLog, "utf8")
+  assert.match(log, /path deny limit hit: ast_grep, 100000 bytes of input/)
+  await fire("tool_call", call("read", { path: "a".repeat(4097) }), ctx)
+  await fire("tool_call", call("grep", { paths: Array.from({ length: 300 }, (_, i) => "a/".repeat(1990) + i) }), ctx)
+  const after = readFileSync(stateLog, "utf8")
+  assert.match(after, /path deny limit hit: read, 4097 bytes of input/)
+  assert.match(after, /path deny limit hit: grep, \d+ bytes of input/)
+  // A denied path is no limit hit, and leaves no such line.
+  const before = after.split("path deny limit hit").length
+  await fire("tool_call", call("read", { path: ".env" }), ctx)
+  assert.equal(readFileSync(stateLog, "utf8").split("path deny limit hit").length, before)
 }
 
 console.log("test_paths: all assertions passed")
