@@ -352,7 +352,7 @@ const strings = (v: unknown): string[] =>
  * and part of the call, and exceeding it fails closed (a `limit` hit) while the parts are being made, so the work
  * before the failure stays linear in the input. 1 MiB is 256 candidates of PATH_MAX bytes, about 300 ms
  * (docs/DESIGN.md, omp target > Version coupling, the last re-diff record).
- * A result post-check (`listed`) charges only what a text costs beyond what omp itself listed: an entry that exists
+ * A result post-check (`fromResult`) charges only what a text costs beyond what omp itself listed: an entry that exists
  * as-is is the file omp listed or opened, and is checked with no `:`/`?` cuts and no charge; one that does not (a
  * sqlite selector) is checked as typed text, its own text and candidates free and the parts made from it charged.
  */
@@ -1613,17 +1613,23 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
     // mode that would otherwise land on startup. Its own safe(), so a throwing getter costs this check and never the
     // refresh or the capture. A throw ends the check for the session (versionUnread), so it logs once and not on
     // every prompt; the flag is the factory's, so it never silences the check in another session. A version that cannot
-    // be read (no `pi.pi`, no string VERSION, a throw) is also an extensionFault, so a headless run leaves a trace in the
-    // state log; a mismatch is in the state log through stateLog.
+    // be read (no `pi.pi`, no string VERSION, a throw) goes to the logger and the state log (unreadVersion), not to
+    // extensionFault, so a headless run leaves a trace and the UI notice is kept; a mismatch is in the state log through stateLog.
     let versionUnread = false
+    // Not an extensionFault: no gate failed open, and the session's one UI notice stays for a gate fault.
+    const unreadVersion = (why: string): void => {
+      versionUnread = true
+      const text = `ecomono: omp version not checked: ${why}`
+      stateLog(text)
+      pi.logger.warn(text)
+    }
     const checkVersion = safe(
       (ctx: any) => {
         if (versionWarned || versionUnread || agentKind(ctx) !== "main") return
         const running = (pi as any).pi?.VERSION
         if (typeof running !== "string") {
-          versionUnread = true
           drift("pi.pi.VERSION", "not a string")
-          return extensionFault(ctx, "version-check", "omp version unreadable: pi.pi.VERSION is not a string")
+          return unreadVersion("pi.pi.VERSION is not a string")
         }
         if (running === OMP_TESTED) return
         versionWarned = true
@@ -1631,11 +1637,7 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         stateLog(text)
         warnOnce(ctx, text)
       },
-      (why, ctx) => {
-        versionUnread = true
-        pi.logger.warn(`ecomono: omp version not checked: ${why}`)
-        extensionFault(ctx, "version-check", `omp version unreadable (${why})`)
-      },
+      (why) => unreadVersion(why),
     )
 
     // Every prompt, so a skill added mid-session is in the registry by the next one, and so the prompt is saved;

@@ -2,7 +2,7 @@
 // through fake-pi. Plain assert script. No real LLM, no real registry run: pi.exec is a stub.
 import { OMP_TESTED, dir, makeCtx, makePi, tick, withEnv } from "./fake-pi.ts"
 import assert from "node:assert/strict"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { REPO, TIER_ROLE, ecomono } from "../extensions/ecomono/index.ts"
 
@@ -497,15 +497,18 @@ const never = () => new Promise(() => {})
   assert.deepEqual(none.calls.warn, [])
   await none.fire("before_agent_start", prompt, none.ctx)
   await none.fire("before_agent_start", prompt, none.ctx)
-  // An unreadable version is a fault too, so a headless run leaves a trace: the logger (drift), extensionFault's first
-  // line and a line in version-check.log, once across two prompts.
+  // An unreadable version is no gate fault: the logger (drift, then its own line) and a line in ecomono.log, once
+  // across two prompts. It spends no UI notice and writes no version-check.log, so a later gate fault still notifies.
+  const versionLog = join(process.env.XDG_STATE_HOME!, "ecomono", "version-check.log")
+  const unreadLines = () => readFileSync(stateLog, "utf8").split("\n").filter((l) => l.includes("omp version not checked"))
   assert.equal(none.calls.warn.length, 2, none.calls.warn.join("\n"))
   assert.ok(none.calls.warn[0].includes("unexpected omp shape, pi.pi.VERSION"), none.calls.warn[0])
-  assert.ok(none.calls.warn[1].includes("[version-check] failing open: omp version unreadable"), none.calls.warn[1])
-  assert.equal(none.ctx.recorded.notify.length, 1)
-  const versionLog = join(process.env.XDG_STATE_HOME!, "ecomono", "version-check.log")
-  assert.equal(readFileSync(versionLog, "utf8").trim().split("\n").length, 1, "one state-log line for two prompts")
-  assert.ok(readFileSync(versionLog, "utf8").includes("pi.pi.VERSION is not a string"))
+  assert.ok(none.calls.warn[1].includes("omp version not checked: pi.pi.VERSION is not a string"), none.calls.warn[1])
+  assert.ok(!none.calls.warn.some((l) => l.includes("failing open")), none.calls.warn.join("\n"))
+  assert.equal(none.ctx.recorded.notify.length, 0)
+  assert.equal(existsSync(versionLog), false, "no extensionFault log")
+  assert.equal(unreadLines().length, 1, "one state-log line for two prompts")
+  assert.ok(unreadLines()[0].includes("pi.pi.VERSION is not a string"))
 
   // A throwing getter: logged once across two prompts, and the registry refresh of each prompt still runs.
   const broken = versioned(undefined)
@@ -515,8 +518,10 @@ const never = () => new Promise(() => {})
   assert.equal(broken.calls.exec.length, 2, "the refresh ran")
   const unread = broken.calls.warn.filter((l) => l.includes("omp version not checked"))
   assert.ok(unread.length === 1 && unread[0].includes("no sdk"), broken.calls.warn.join("\n"))
-  assert.ok(broken.calls.warn.some((l) => l.includes("[version-check] failing open: omp version unreadable") && l.includes("no sdk")), broken.calls.warn.join("\n"))
-  assert.ok(readFileSync(versionLog, "utf8").includes("no sdk"), "the throw is in the state log too")
+  assert.ok(!broken.calls.warn.some((l) => l.includes("failing open")), broken.calls.warn.join("\n"))
+  assert.equal(broken.ctx.recorded.notify.length, 0)
+  assert.equal(existsSync(versionLog), false, "no extensionFault log")
+  assert.ok(unreadLines().some((l) => l.includes("no sdk")), "the throw is in the state log too")
   assert.equal(mismatch(broken).length, 0)
 
   // Another omp: one warning across two prompts and a second factory (a subagent's, or a new session's).
