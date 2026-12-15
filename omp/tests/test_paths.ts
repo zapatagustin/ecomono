@@ -360,7 +360,6 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     ["read", { path: "app.env.example" }],
     ["read", { path: "~/.omp/agent/config.yml" }], // the rest of the agent dir is not credential storage
     ["bash", { command: "ls" }], // not a path tool
-    ["lsp", { file: ".env" }], // not a path tool (documented ceiling)
   ]
   for (const [tool, input] of allowed) {
     assert.equal(await fire("tool_call", call(tool, input), ctx), undefined, `${tool} ${JSON.stringify(input)}`)

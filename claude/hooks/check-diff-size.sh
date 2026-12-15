@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PreToolUse reminder: on `git push` / `gh pr create`, if the branch diff vs the
+# PreToolUse reminder: on `git push` / `gh pr create` / `glab mr create`, if the branch diff vs the
 # default-branch merge-base exceeds THRESHOLD changed lines, remind (do NOT block)
 # to run the review-4R agents first. Soft nudge by design — see notes below.
 #
@@ -15,7 +15,7 @@ cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // ""')
 mode=$(printf '%s' "$input" | jq -r '.permission_mode // ""')
 
 case "$cmd" in
-  *"git push"*|*"git -C "*" push"*|*"gh pr create"*) ;;
+  *"git push"*|*"git -C "*" push"*|*"gh pr create"*|*glab*"mr create"*|*glab*"mr new"*) ;;
   *) exit 0 ;;
 esac
 

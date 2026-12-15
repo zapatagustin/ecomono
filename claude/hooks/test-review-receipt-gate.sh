@@ -118,6 +118,16 @@ check "git --no-pager"             'git --no-pager push'         '^deny:'
 MODE=bypassPermissions check "deny survives bypassPermissions" 'git push' '^deny:'
 check "git --git-dir="             'git --git-dir=/r/.git push'  '^deny:'
 check "gh -R"                      'gh -R owner/repo pr create --fill' '^deny:'
+# The GitLab merge request is the same delivery: `mr create` and its `new` alias, flags, wrappers.
+check "glab mr create"             'glab mr create --fill'       '^deny:'
+check "glab mr new"                'glab mr new --fill'          '^deny:'
+check "glab -R"                    'glab -R group/repo mr create --fill' '^deny:'
+check "glab with a semicolon"      'glab mr create;'             '^deny:'
+check "glab under env"             'env GITLAB_HOST=x glab mr create --fill' '^deny:'
+check "glab under command"         'command glab mr create --fill' '^deny:'
+check "glab after cd"              'cd /some/repo && glab mr create --fill' '^deny:'
+check "glab mr list is not a delivery" 'glab mr list'            '^allow$'
+check "glab mr view is not a delivery" 'glab mr view 3'          '^allow$'
 check "an absolute program path"   '/usr/bin/git push'           '^deny:'
 # A shell metacharacter glued to the verb stays inside the token, and the subcommand is
 # compared for equality — so these were allowed until the normaliser gave `;` `|` `&` `(` `)`

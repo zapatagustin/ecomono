@@ -14,7 +14,7 @@ bytes it certifies and invalidate itself as it was written. `--git-common-dir`, 
 `--git-dir`, so a receipt stays visible from every worktree of the repo: the reviewed bytes
 are the same bytes whichever worktree you push from.
 
-`claude/hooks/review-receipt-gate.sh` reads the receipt file on `git push` and `gh pr create`, and
+`claude/hooks/review-receipt-gate.sh` reads the receipt file on `git push`, `gh pr create` and `glab mr create`, and
 refuses the delivery when no receipt matches the bytes being pushed. It is armed per
 repository by an `ecomono/review-mode` marker beside the receipts directory, so writing the
 receipt file does nothing in a repo that never armed it — and everything in one that did. Get

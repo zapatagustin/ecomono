@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PreToolUse gate on the Bash tool: refuse `git push` / `gh pr create` unless a review
+# PreToolUse gate on the Bash tool: refuse `git push` / `gh pr create` / `glab mr create` unless a review
 # receipt exists for the exact bytes being delivered.
 #
 # The receipt is written by the `ecomono-judgment` skill at its terminal verdict, twice:
@@ -202,6 +202,7 @@ while [ "$i" -lt "${#tok[@]}" ]; do
   case "${tok[$i]}" in
     git|*/git) prog=git ;;
     gh|*/gh)   prog=gh ;;
+    glab|*/glab) prog=glab ;;
     *) i=$((i + 1)); continue ;;
   esac
   cdirs=()
@@ -224,6 +225,10 @@ while [ "$i" -lt "${#tok[@]}" ]; do
     [ -n "$sub" ] && pending="$pending $sub"
   fi
   if [ "$prog" = gh ] && [ "$sub" = pr ] && [ "${tok[$((j + 1))]:-}" = create ]; then
+    delivery=1; break
+  fi
+  # glab: `mr create`, and its `mr new` alias (glab docs: gitlab.com/cli/mr/create).
+  if [ "$prog" = glab ] && [ "$sub" = mr ] && { [ "${tok[$((j + 1))]:-}" = create ] || [ "${tok[$((j + 1))]:-}" = new ]; }; then
     delivery=1; break
   fi
   # Resume past the flags already consumed, not at i+1: re-scanning them treats a flag VALUE
