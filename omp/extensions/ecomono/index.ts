@@ -174,7 +174,7 @@ const HEADER_TAG = /#[^\s#./\\:[\]]{0,16}(?=\s*(?:\]|$))/g
  * - `# path`, the magic mode's file header (`edit.mode: magic`, omp 19, off by default; omp: edit/magic-sections.ts
  *   PATH_HEADER `^# +(\S.*?)\s*$`), outside fenced code blocks (FENCE `^\s*```` toggles). The fence only gates this
  *   form: another header after a fence line in a body is still read.
- * ecomono: over-matches, accepted. The edit mode is not known to extensions, so in the default sloppy mode a `# `
+ * ecomono: over-matches, accepted. The edit mode is not known to extensions, so in the default sloppy mode a
  * column-0 `# ` line of the text false-blocks the edit when the rest of the line, as one path (a `{ whole }` target:
  * omp reads it whole, so deny() does not split it into words), matches a deny glob (a Markdown heading, or a script
  * comment such as `# .env`). Upgrade path: parse it only when the session's edit.mode is known to be magic, if omp
@@ -351,7 +351,7 @@ const strings = (v: unknown): string[] =>
  * 64 cuts, or 64 cuts of 1000 components each, ran for seconds. The budget is shared by every value, decoded entry
  * and part of the call, and exceeding it fails closed (a `limit` hit) while the parts are being made, so the work
  * before the failure stays linear in the input. 1 MiB is 256 candidates of PATH_MAX bytes, about 300 ms
- * (docs/DESIGN.md, omp target > Handler contracts).
+ * (docs/DESIGN.md, omp target > Version coupling, the last re-diff record).
  * A result post-check (`listed`) charges only what a text costs beyond what omp itself listed: an entry that exists
  * as-is is the file omp listed or opened, and is checked with no `:`/`?` cuts and no charge; one that does not (a
  * sqlite selector) is checked as typed text, its own text and candidates free and the parts made from it charged.
@@ -362,6 +362,7 @@ const PATH_MAX = 4096
 const LIMIT = "has too many or too long paths to check"
 class LimitHit extends Error {}
 type Charge = (text: string) => void
+type DenyHit = { value: string; glob: string; limit?: true }
 // Cheap test first: a text of PATH_MAX / 3 UTF-16 units or fewer is at most PATH_MAX bytes, whatever it holds.
 const tooLong = (text: string): boolean => text.length > PATH_MAX / 3 && Buffer.byteLength(text) > PATH_MAX
 
@@ -459,8 +460,11 @@ function resolvePart(cwd: string, part: string): string | undefined {
  * header says so, ending at every `:` or `?` (tools/sqlite-reader.ts:317-331 parseSqliteSelectorBoundaryCandidates,
  * tools/read-sqlite.ts:65), so pathParts also cuts the raw text at each of them, before resolving.
  * Each candidate is charged to `charge`, as it is made.
+ * `literal` is a path a result lists that exists as-is (deny's `fromResult`): it is the file omp listed or opened, so
+ * only the path itself and its read-selector cut are candidates, never the `?` query, the `:` as `/` or the `.db`
+ * prefixes of a name that is no sqlite path (a directory of 700 `.db:/` levels made 700 candidates of 3500 bytes each).
  */
-function candidates(path: string, charge: Charge): string[] {
+function candidates(path: string, charge: Charge, literal = false): string[] {
   const cutSelector = (s: string) => {
     const i = s.indexOf(":", s.lastIndexOf("/") + 1)
     return i < 0 ? s : s.slice(0, i)
@@ -472,9 +476,10 @@ function candidates(path: string, charge: Charge): string[] {
     charge(text)
     out.add(text)
   }
-  for (const base of q < 0 ? [path] : [path, path.slice(0, q)]) {
+  for (const base of q < 0 || literal ? [path] : [path, path.slice(0, q)]) {
     put(base)
     put(cutSelector(base))
+    if (literal) continue
     if (base.includes(":")) put(base.replaceAll(":", "/"))
     for (const m of base.matchAll(/\.(?:sqlite3?|db3?)(?=[:?]|$)/gi)) put(base.slice(0, (m.index ?? 0) + m[0].length))
   }
@@ -552,7 +557,9 @@ const listedPaths = (d: any): string[] => {
   const paths = [...list(d?.files), ...list(d?.binaryMatches), ...[...list(d?.fileMatches), ...list(d?.fileReplacements)].map((m) => m?.path), ...[...list(d?.hits), ...list(d?.lexicalFallback)].map((h) => h?.rel)]
   // A `parseErrors` entry is `<path>: <error>` or `<pattern>: <path>: <error>`, and a path may hold ": " itself:
   // every segment and every leading join of them is a candidate, so the check over-matches.
-  paths.push(...list(d?.parseErrors).flatMap((e) => (typeof e === "string" ? e.split(": ").flatMap((s, i, a) => [s, a.slice(0, i + 1).join(": ")]) : [])))
+  // An entry over PATH_MAX is kept whole, unsplit: deny() fails it closed (a limit hit) before any join is made, where
+  // the joins of an entry of N segments cost N squared (20000 of them took 2.2 s).
+  paths.push(...list(d?.parseErrors).flatMap((e) => (typeof e !== "string" ? [] : tooLong(e) ? [e] : e.split(": ").flatMap((s, i, a) => [s, a.slice(0, i + 1).join(": ")]))))
   return paths.filter((t): t is string => typeof t === "string")
 }
 
@@ -667,6 +674,16 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         failOpen(ctx, `${l} (later ${name} faults this session go to ${stateDir()}/${name}.log only)`)
       })
 
+    // Where a startup fault or a path-deny limit hit is written besides the logger; the same directory runHook's fail-open lines go to.
+    // Never throws: the file is a trace for headless runs, and a write failure must not cost the warning.
+    const stateLog = (line: string): void => {
+      try {
+        const dir = stateDir()
+        mkdirSync(dir, { recursive: true })
+        appendFileSync(join(dir, "ecomono.log"), `${new Date().toISOString()} ${line}\n`)
+      } catch {}
+    }
+
     // The `Bash(<literal>)` entries of Claude's deny list, whitespace-normalised, parsed on first use and
     // cached. Derived from the template rather than copied, so the two hosts cannot drift. A template that
     // cannot be read or parsed warns once and leaves the list empty.
@@ -771,11 +788,13 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
     // ecomono: the match is case-sensitive (Bun.Glob has no nocase option), so on a case-insensitive filesystem
     // `~/.SSH/id` or `.ENV` reads the file the glob means and passes. Ceiling: macOS and Windows hosts. Upgrade
     // path: lowercase the candidate and the glob keys on darwin and win32, or omp's tools.restrictedFolders.
-    // `work` is the byte budget of the call (MAX_WORK, charged as the comment at MAX_WORK says); a hit with `limit`
-    // set means the budget or PATH_MAX was exceeded, and its `glob` is no glob: callers branch on it. `listed` is for
-    // the paths of a tool result (omp listed or opened them, the model did not type them): an entry that exists
-    // as-is is checked as it is, with no `:`/`?` cuts and no charge, and any other entry is charged for what is made from it.
-    const deny = (ctx: any, targets: Target[], work: number, listed = false): { value: string; glob: string; limit?: true } | undefined => {
+    // Each call has the byte budget MAX_WORK (charged as the comment at MAX_WORK says); a hit with `limit` set means
+    // the budget or PATH_MAX was exceeded, and its `glob` is no glob: callers branch on it (see `explain`). `fromResult`
+    // is for the paths of a tool result (omp listed or opened them, the model did not type them): an entry that exists
+    // as-is is checked as it is, with no word split, no `:`/`?` cuts, no `.db` prefixes and no charge, and any other
+    // entry is charged for what is made from it.
+    const deny = (ctx: any, targets: Target[], fromResult = false): DenyHit | undefined => {
+      let work = MAX_WORK
       const list = globs(ctx)
       if (!list.some((g) => g.deny)) return undefined
       const lastMatch = (probe: string) => {
@@ -808,14 +827,14 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         for (const target of targets) {
           const value = typeof target === "string" ? target : target.whole
           current = value
-          const literal = listed && existsAsIs(value)
+          const literal = fromResult && existsAsIs(value)
           const generate = literal ? free : charge
-          const own = listed ? free : charge
-          const parts = pathParts(value, generate, { cuts: !literal, split: typeof target === "string", chargeOwn: own })
+          const own = fromResult ? free : charge
+          const parts = pathParts(value, generate, { cuts: !literal, split: typeof target === "string" && !literal, chargeOwn: own })
           for (const part of parts) {
             const path = resolvePart(ctx.cwd, part)
             if (path === undefined) continue
-            for (const candidate of candidates(path, part === value ? own : generate)) {
+            for (const candidate of candidates(path, part === value ? own : generate, literal)) {
               const real = realish(candidate)
               for (const c of real === candidate ? [candidate] : [candidate, real]) {
                 for (const probe of [c, `${c}/x`]) {
@@ -840,6 +859,14 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         throw e
       }
       return undefined
+    }
+    // The text for a deny hit: `limitText` for a limit hit, which also leaves a line in the state log (the tool and the
+    // size of the input, so a fail-closed block or a withhold is never a silent one), else `globText`.
+    const explain = (tool: string, targets: Target[], hit: DenyHit, limitText: string, globText: string): string => {
+      if (!hit.limit) return globText
+      const bytes = targets.reduce((n: number, t) => n + Buffer.byteLength(typeof t === "string" ? t : t.whole), 0)
+      stateLog(`path deny limit hit: ${tool}, ${bytes} bytes of input (${LIMIT})`)
+      return limitText
     }
 
     // The ecomono-memory tools an agent's own claude/agents/<name>.md may call, from its frontmatter `tools:`: the
@@ -1025,12 +1052,17 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
       const values: Target[] = [...strings(input.path), ...strings(input.paths)]
       if (toolName === "read" && values.length === 0) drift("read tool_call", "the input has no string path or paths")
       if (toolName === "edit") values.push(...editTargets(input))
-      const hit = deny(ctx, values, MAX_WORK)
+      const hit = deny(ctx, values)
       if (!hit) return undefined
-      if (hit.limit) return { block: true, reason: `Blocked: ${toolName} ${LIMIT}.` }
       return {
         block: true,
-        reason: `Blocked: ${toolName} "${hit.value}" is denied by "${hit.glob}" in opencode/opencode.json (permission.read), which this omp extension enforces for path tools.`,
+        reason: explain(
+          toolName,
+          values,
+          hit,
+          `Blocked: ${toolName} ${LIMIT}.`,
+          `Blocked: ${toolName} "${hit.value}" is denied by "${hit.glob}" in opencode/opencode.json (permission.read), which this omp extension enforces for path tools.`,
+        ),
       }
     }
 
@@ -1068,21 +1100,31 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
       if (!Array.isArray(tasks) && typeof input.agent !== "string") drift("task tool_call", "the input has neither tasks[] nor a string agent")
       const items: unknown[] = Array.isArray(tasks) ? tasks : [input]
       const sources = [input, ...items].flatMap((item: any) => strings(item?.sourceSession).filter((s) => /[/\\]|\.jsonl$/.test(s.trim())))
-      const sourceSession = deny(ctx, sources, MAX_WORK)
+      const sourceSession = deny(ctx, sources)
       if (sourceSession) {
-        if (sourceSession.limit) return { block: true, reason: `Blocked: sourceSession ${LIMIT}.` }
         return {
           block: true,
-          reason: `Blocked: sourceSession "${sourceSession.value}" is denied by "${sourceSession.glob}" in opencode/opencode.json (permission.read); omp reads a sourceSession path into a seance subagent.`,
+          reason: explain(
+            "sourceSession",
+            sources,
+            sourceSession,
+            `Blocked: sourceSession ${LIMIT}.`,
+            `Blocked: sourceSession "${sourceSession.value}" is denied by "${sourceSession.glob}" in opencode/opencode.json (permission.read); omp reads a sourceSession path into a seance subagent.`,
+          ),
         }
       }
       const mentions = items.flatMap((item: any) => taskTexts(item, oddSteps).flatMap(fileMentions))
-      const mentioned = deny(ctx, mentions, MAX_WORK)
+      const mentioned = deny(ctx, mentions)
       if (mentioned) {
-        if (mentioned.limit) return { block: true, reason: `Blocked: task mention ${LIMIT}.` }
         return {
           block: true,
-          reason: `Blocked: task mention "@${mentioned.value}" is denied by "${mentioned.glob}" in opencode/opencode.json (permission.read); omp reads @-mentioned files into the subagent's first prompt.`,
+          reason: explain(
+            "task mention",
+            mentions,
+            mentioned,
+            `Blocked: task mention ${LIMIT}.`,
+            `Blocked: task mention "@${mentioned.value}" is denied by "${mentioned.glob}" in opencode/opencode.json (permission.read); omp reads @-mentioned files into the subagent's first prompt.`,
+          ),
         }
       }
       const name = "judge-standards-gate"
@@ -1192,7 +1234,7 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         // match withholds the content. A result is never rewritten otherwise: hashline anchors feed `edit`.
         // A withhold names the glob, never the file, so the notice carries no path the model did not type. That keeps
         // the name out of this result; it does not stop the model learning that a denied file exists there, which the
-        // withhold itself tells (ceiling (5) at the search post-check). `details` is replaced too (withheldDetails),
+        // withhold itself tells (ceiling (4) at the search post-check). `details` is replaced too (withheldDetails),
         // since omp persists it in the session file and the TUI renders the file from it.
         // ecomono: ceiling. An oversized read result is saved to artifact://N before tool_result fires (omp:
         // tools/output-meta.ts spill), and `read artifact://N` is an internal URL the path gate skips, so it can
@@ -1203,14 +1245,18 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           const listed = Array.isArray(d?.displayReadTargets) ? d.displayReadTargets : []
           const targets = [d?.resolvedPath, d?.suffixResolution?.to, ...listed].filter((t): t is string => typeof t === "string")
           if (d?.isDirectory === true && typeof d.resolvedPath === "string") targets.push(...directoryEntries(d.resolvedPath))
-          const hit = deny(ctx, targets, MAX_WORK, true)
+          const hit = deny(ctx, targets, true)
           if (!hit) return undefined
           return withheld(
-            hit.limit
-              ? `ecomono: read result ${LIMIT}; ${d?.isDirectory === true ? "listing" : "content"} withheld.`
-              : d?.isDirectory === true
+            explain(
+              "read",
+              targets,
+              hit,
+              `ecomono: read result ${LIMIT}; ${d?.isDirectory === true ? "listing" : "content"} withheld.`,
+              d?.isDirectory === true
                 ? `ecomono: read listed a path that ${hit.glob} in opencode/opencode.json denies; listing withheld.`
                 : `ecomono: read resolved to a file that ${hit.glob} in opencode/opencode.json denies; content withheld.`,
+            ),
             d,
           )
         }
@@ -1227,12 +1273,20 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           const dispatches: any[] = Array.isArray(event.details?.toolCommands) ? event.details.toolCommands : []
           for (const dispatch of dispatches) {
             if (dispatch?.tool !== "resolve" && dispatch?.tool !== "reject") continue
-            const hit = deny(ctx, listedPaths(dispatch.inner?.sourceResultDetails), MAX_WORK, true)
+            if (dispatch.inner?.sourceResultDetails === undefined && event.isError !== true) {
+              drift(`bash ${dispatch.tool} toolCommands`, "the dispatch's inner has no sourceResultDetails")
+            }
+            const listed = listedPaths(dispatch.inner?.sourceResultDetails)
+            const hit = deny(ctx, listed, true)
             if (!hit) continue
             return withheld(
-              hit.limit
-                ? `ecomono: ${dispatch.tool} result ${LIMIT}; result withheld. Its staged edits may already be written.`
-                : `ecomono: ${dispatch.tool} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Its staged edits may already be written to that file.`,
+              explain(
+                dispatch.tool,
+                listed,
+                hit,
+                `ecomono: ${dispatch.tool} result ${LIMIT}; result withheld. Its staged edits may already be written.`,
+                `ecomono: ${dispatch.tool} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Its staged edits may already be written to that file.`,
+              ),
               event.details,
             )
           }
@@ -1243,12 +1297,20 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         // `fileReplacements` and `parseErrors`; its text holds the applied diff lines), which goes through the same deny
         // check as a search result; a match withholds it. Both names are checked.
         if (event?.toolName === "resolve" || event?.toolName === "reject") {
-          const hit = deny(ctx, listedPaths(event.details?.sourceResultDetails), MAX_WORK, true)
+          if (event.details?.sourceResultDetails === undefined && event.isError !== true) {
+            drift(`${event.toolName} tool_result`, "details has no sourceResultDetails")
+          }
+          const listed = listedPaths(event.details?.sourceResultDetails)
+          const hit = deny(ctx, listed, true)
           if (!hit) return undefined
           return withheld(
-            hit.limit
-              ? `ecomono: ${event.toolName} result ${LIMIT}; result withheld. Its staged edits may already be written.`
-              : `ecomono: ${event.toolName} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Its staged edits may already be written to that file.`,
+            explain(
+              event.toolName,
+              listed,
+              hit,
+              `ecomono: ${event.toolName} result ${LIMIT}; result withheld. Its staged edits may already be written.`,
+              `ecomono: ${event.toolName} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Its staged edits may already be written to that file.`,
+            ),
             event.details,
           )
         }
@@ -1260,12 +1322,17 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         // dropping a security check is the owner's decision. Delete it when omp 18 is no longer supported.
         if (event?.toolName === "write") {
           const xdev = event.details?.xdev
-          const hit = deny(ctx, listedPaths(xdev?.inner?.sourceResultDetails), MAX_WORK, true)
+          const listed = listedPaths(xdev?.inner?.sourceResultDetails)
+          const hit = deny(ctx, listed, true)
           if (!hit) return undefined
           return withheld(
-            hit.limit
-              ? `ecomono: xd://${xdev.tool} result ${LIMIT}; result withheld. Its staged edits may already be written.`
-              : `ecomono: xd://${xdev.tool} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Its staged edits may already be written to that file.`,
+            explain(
+              `xd://${xdev.tool}`,
+              listed,
+              hit,
+              `ecomono: xd://${xdev.tool} result ${LIMIT}; result withheld. Its staged edits may already be written.`,
+              `ecomono: xd://${xdev.tool} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Its staged edits may already be written to that file.`,
+            ),
             event.details,
           )
         }
@@ -1283,10 +1350,9 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         // are cut as in the read post-check.
         // ecomono: ceilings. (1) The read post-check's artifact://N spill applies here too. (2) Only what omp lists in
         // `details` is checked, so a result whose `details` lacks those fields passes; a non-error result with none of
-        // the four arrays, a shape the tested omp (OMP_TESTED) never sends, says so through drift(). (3) ast_edit, whose result was
-        // a staged preview, is denied at tool_call and has no post-check. (4) A tracked file under a deny
-        // glob (a fixture `.pem`, a `secrets/` doc) withholds every repo-wide search that lists it; the notice asks for
-        // a narrower `path`. (5) A withhold is itself a one-bit result: whether a pathless or parent-rooted grep,
+        // the three arrays, a shape the tested omp (OMP_TESTED) never sends, says so through drift(). (3) A tracked file
+        // under a deny glob (a fixture `.pem`, a `secrets/` doc) withholds every repo-wide search that lists it; the notice asks for
+        // a narrower `path`. (4) A withhold is itself a one-bit result: whether a pathless or parent-rooted grep,
         // ast_grep, glob or find is withheld tells the model that a denied file under the searched root exists and
         // matches the pattern it chose, so repeated calls can recover that file's content and, by narrowing `path`,
         // its location. A directory read's withhold tells the same of its entries. Upgrade path: omp's
@@ -1295,15 +1361,20 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         // searches up front.
         if (SEARCH_RESULT_TOOLS.has(event?.toolName)) {
           const d = event.details
-          if (event.isError !== true && ![d?.files, d?.fileMatches, d?.fileReplacements, d?.hits].some(Array.isArray)) {
-            drift(`${event.toolName} tool_result`, "details has no files, fileMatches, fileReplacements or hits array")
+          if (event.isError !== true && ![d?.files, d?.fileMatches, d?.hits].some(Array.isArray)) {
+            drift(`${event.toolName} tool_result`, "details has no files, fileMatches or hits array")
           }
-          const hit = deny(ctx, listedPaths(d), MAX_WORK, true)
+          const listed = listedPaths(d)
+          const hit = deny(ctx, listed, true)
           if (!hit) return undefined
           return withheld(
-            hit.limit
-              ? `ecomono: ${event.toolName} result ${LIMIT}; result withheld. Narrow \`path\` or the pattern.`
-              : `ecomono: ${event.toolName} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Narrow \`path\` or the pattern so the result lists no file that glob matches.`,
+            explain(
+              event.toolName,
+              listed,
+              hit,
+              `ecomono: ${event.toolName} result ${LIMIT}; result withheld. Narrow \`path\` or the pattern.`,
+              `ecomono: ${event.toolName} listed a file that ${hit.glob} in opencode/opencode.json denies; result withheld. Narrow \`path\` or the pattern so the result lists no file that glob matches.`,
+            ),
             d,
           )
         }
@@ -1400,15 +1471,6 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
     // Separate flags: one warning must not suppress the other.
     let skillsWarned = false
     let jqWarned = false
-    // Where a startup fault is written besides the logger; the same directory runHook's fail-open lines go to.
-    // Never throws: the file is a trace for headless runs, and a write failure must not cost the warning.
-    const stateLog = (line: string): void => {
-      try {
-        const dir = stateDir()
-        mkdirSync(dir, { recursive: true })
-        appendFileSync(join(dir, "ecomono.log"), `${new Date().toISOString()} ${line}\n`)
-      } catch {}
-    }
     // Notify where there is a UI, else the logger. notify() keeps a throwing UI from skipping the refresh and the
     // widget that follow the jq warning in session_start.
     const warnOnce = (ctx: any, text: string): void => {
@@ -1537,22 +1599,29 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
     // (omp: extensibility/extensions/loader.ts:222-224, extensibility/host-api.ts:3-6), about 50 ms measured in print
     // mode that would otherwise land on startup. Its own safe(), so a throwing getter costs this check and never the
     // refresh or the capture. A throw ends the check for the session (versionUnread), so it logs once and not on
-    // every prompt; the flag is the factory's, so it never silences the check in another session.
+    // every prompt; the flag is the factory's, so it never silences the check in another session. A version that cannot
+    // be read (no `pi.pi`, no string VERSION, a throw) is also an extensionFault, so a headless run leaves a trace in the
+    // state log; a mismatch is in the state log through stateLog.
     let versionUnread = false
     const checkVersion = safe(
       (ctx: any) => {
         if (versionWarned || versionUnread || agentKind(ctx) !== "main") return
         const running = (pi as any).pi?.VERSION
-        if (typeof running !== "string") return drift("pi.pi.VERSION", "not a string")
+        if (typeof running !== "string") {
+          versionUnread = true
+          drift("pi.pi.VERSION", "not a string")
+          return extensionFault(ctx, "version-check", "omp version unreadable: pi.pi.VERSION is not a string")
+        }
         if (running === OMP_TESTED) return
         versionWarned = true
         const text = `ecomono: tested on omp ${OMP_TESTED}, running ${running}; the gates read omp fields by name and may be off until omp/tests/smoke.sh passes (README.md, upgrade protocol)`
         stateLog(text)
         warnOnce(ctx, text)
       },
-      (why) => {
+      (why, ctx) => {
         versionUnread = true
         pi.logger.warn(`ecomono: omp version not checked: ${why}`)
+        extensionFault(ctx, "version-check", `omp version unreadable (${why})`)
       },
     )
 
