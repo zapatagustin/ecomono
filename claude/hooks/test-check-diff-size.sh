@@ -69,4 +69,29 @@ done
 check "cd mentioned in a quoted message is not a cd" "git commit -m 'a; cd b' && git push" '^allow$'
 MODE=bypassPermissions check "unresolvable, large session: advisory" 'cd $X && git push' '^advisory:.*401' "$big"
 
+# The base is the one the receipt gate prefers (ecomono.reviewBase, origin/HEAD, origin/master,
+# master), never a stale local master. $stale: origin/master moved on by a 401-line commit that
+# local master lacks; feat sits on origin/master, tracks the stale local master, adds 10 lines.
+# Counting against local master would report 411 already-merged-plus-new lines.
+orig="$tmp/origin.git"; seed="$tmp/seed"; stale="$tmp/stale"
+git init -q --bare -b master "$orig"
+git init -q -b master "$seed"
+sg() { git -C "$seed" -c user.email=t@t -c user.name=t "$@"; }
+: > "$seed/f.txt"; sg add f.txt; sg commit -q -m base; sg remote add origin "$orig"; sg push -q origin master
+git clone -q "$orig" "$stale"
+seq 1 401 > "$seed/m.txt"; sg add m.txt; sg commit -q -m merged; sg push -q origin master
+zg() { git -C "$stale" -c user.email=t@t -c user.name=t "$@"; }
+zg fetch -q
+zg checkout -q --no-track -b feat origin/master
+seq 1 10 > "$stale/n.txt"; zg add n.txt; zg commit -q -m small
+zg branch -q --set-upstream-to=master
+check "stale local master: measured against origin/HEAD" 'git push' '^allow$' "$stale"
+zg config ecomono.reviewBase master
+check "ecomono.reviewBase wins over origin/HEAD"         'git push' '^ask:.*411 changed lines' "$stale"
+zg config --unset ecomono.reviewBase
+
+# glab behind a cd is measured in the repository it names, like git push.
+check "glab mr create after cd: big repo"   "cd $big && glab mr create" '^ask:.*401 changed lines'
+check "glab mr new after cd: small repo"    "cd $repo && glab mr new"   '^allow$' "$big"
+
 exit $fail
