@@ -968,7 +968,7 @@ either way the call was refused, so only the refusal text changes. This is not a
     exists in cwd (lstat, so a broken link counts); each such check costs 256 bytes of the budget, so past 4096 of them
     the result fails closed. `file` is the file omp opens (`resolveToCwd`, `lsp/tool.ts`) and is judged as the whole text like
     a path tool's `path`, for every action that carries one, `reload`, `capabilities`, `status` and `file: "*"` included
-    (over-matching costs nothing); `action` is read in any case, as the approval does (`tool.ts:372-376`). A result that
+    (over-matching costs nothing); `action` is read in any case, as the approval does (`tool.ts:372-376`); the actions are an allowlist, the 14 of `types.ts:11-12`, and an unknown or non-string one is refused and reported through `drift()`. A result that
     lists a denied file is withheld with `details` cut. Per op:
 
     | op | decision | why, upstream |
@@ -976,21 +976,23 @@ either way the call was refused, so only the refusal text changes. This is not a
     | `definition`, `type_definition`, `implementation`, `references` | `file` denied; result withheld on a denied token | `file:line:col` headers and the context line read from each location (`utils.ts:190-196`, `diagnostics.ts:199-209`), `offTargetNote` (`tool.ts:287-306`) and `missingOccurrencesNote` (`completeness.ts:64-81`, appended at `tool.ts:1721-1735`, from a workspace grep), any file |
     | `symbols` | same; workspace scope (`file: "*"`) passes, result withheld | `name @ file:line:col` (`utils.ts:338-343`), `tool.ts:1328-1443` |
     | `diagnostics` | `file` judged as words (a `;` list, a glob: `utils.ts:475-528`); result withheld | `file: "*"` and a glob list every file with a report (`tool.ts:548-760`, `utils.ts:129-139`); a glob is judged by its result only |
-    | `hover` | denied always (yellow; `definition` stays) | tsserver prints literal types (`const KEY: "sk-..."`) of a symbol imported from a denied file: content with no path to judge (`tool.ts:1750-1767`) |
+    | `hover` | denied; use `definition` | tsserver prints literal types (`const KEY: "sk-..."`) of a symbol imported from a denied file: content with no path to judge (`tool.ts:1750-1767`) |
     | `code_actions` | list: `file` denied. `apply` anything but unset or `false`: denied | a chosen action applies a workspace edit or runs a server command, on files known only after the call (`tool.ts:1824-1889`, `applyCodeAction`) |
     | `rename` | denied unless `apply: false` (preview, result withheld) | `apply !== false` writes every file the server names (`tool.ts:1948-1988`); the default is to write |
     | `rename_file` | denied unless `apply: false`; the preview checks `file`, destination and every entry of a source directory, result withheld | `apply !== false` writes the `willRenameFiles` import rewrites to files only the servers name (`tool.ts:983`); the destination is `new_name`, beside the source when it holds no separator (`tool.ts:775-779`); `enumerateRenamePairs` moves the whole tree (`tool.ts:845`) |
+    | `rename_file` of a symlink | previewed as one entry | omp lstats the source and moves the link, never its target (`tool.ts:790`, `:848`), so the walk does not follow it |
     | `request` | denied outright | any LSP method with any uri in `payload` (`tool.ts:1215-1309`): reads, `workspace/executeCommand`, edits; its targets are in no field the gate can read |
     | `reload`, `status`, `capabilities` | `file` denied when given | no file content; `capabilities` and `status` list server names only |
 
     The same budget as every deny: the result tokens are judged with `fromResult` (a token that exists as-is is free;
     one made into parts, by `:` cuts, is charged to the 1 MiB budget, so a limit hit withholds). `lspPaths` is linear
-    (loops and a 24-byte slice, no regex run to the end of a long token). The directory walk of `rename_file`
+    (loops and a 24-byte slice, no regex run to the end of a long token). A bare token (no separator, `file://` or `~`; the separator test includes a backslash) is looked up in cwd only when it could name a file: a leading `.` or a last dot-segment of 1-10 alphanumerics; past 4096 lookups the result fails closed. The directory walk of `rename_file`
     (`treeEntries`) lists the whole tree, symlinks not followed, and fails closed past 1000 entries of any kind, upstream's
     `MAX_RENAME_PAIRS` (`tool.ts:131`, files only; directories count here, so a tree of empty ones is bounded too).
     ecomono: ceilings. (1) A diagnostics glob is judged only by the files its result lists. (2) A path with a space is
     judged by its words, and one with neither `/` nor `.` (a bare `secrets`) is no candidate. (3) `rename` and
     `rename_file` are previews only: the model applies the change with `edit`.
+    Every refusal is state-logged (`lsp refused: <action>, <reason>`).
     Upgrade path: `tools.restrictedFolders`, or `lsp.enabled: false`.
   - `tool_call` on `ast_edit`: denied outright (the reason: it stages previews that a bash-run `resolve` can apply
     without a hook; use `edit`). `ast_edit` writes nothing at the event: it runs as a dry run, returns the diff as a
