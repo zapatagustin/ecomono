@@ -34,10 +34,15 @@ delivery_cwd "$cmd" "${cdirs[@]}" || cd "$session_dir" || exit 0
 
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
 
-base=""
-for ref in '@{upstream}' origin/main origin/master main master; do
-  if git rev-parse --verify --quiet "$ref" >/dev/null 2>&1; then base="$ref"; break; fi
-done
+# Same base the receipt gate prefers: an explicit ecomono.reviewBase, else the branch origin/HEAD
+# points to, else origin/master, else master. A stale local master would count merged work.
+base=$(git config --get ecomono.reviewBase 2>/dev/null || true)
+[ -n "$base" ] || base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
+if [ -z "$base" ]; then
+  for ref in origin/master master; do
+    if git rev-parse --verify --quiet "$ref" >/dev/null 2>&1; then base="$ref"; break; fi
+  done
+fi
 [ -z "$base" ] && exit 0   # no base to compare against -> allow
 
 lines=$(git diff --numstat "${base}...HEAD" 2>/dev/null | awk '{a+=$1; d+=$2} END{print a+d+0}')
