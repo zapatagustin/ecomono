@@ -620,6 +620,8 @@ const directoryEntries = (root: string): string[] => {
 }
 
 // The actions of omp 19.6.1's lsp tool (lsp/types.ts:11-12), an allowlist: a new, renamed or non-string one is refused.
+// The most entries of cwd read for its symlink names in an lsp result check.
+const MAX_LINK_SCAN = 10000
 const LSP_ACTIONS = new Set(["diagnostics", "definition", "references", "hover", "symbols", "rename", "rename_file", "code_actions", "type_definition", "implementation", "status", "reload", "capabilities", "request"])
 // The ones that take a `file` (omp: lsp/tool.ts:1313 requires it but for reload; status, capabilities and request are decided apart).
 const LSP_FILE_ACTIONS = new Set(["diagnostics", "definition", "references", "hover", "symbols", "rename", "rename_file", "code_actions", "type_definition", "implementation"])
@@ -1548,13 +1550,21 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           // location's context line) unless it exists in cwd: only then is it judged. The name is matched against the
           // deny globs first (no filesystem access, as deny() matches it), and only a match is looked up, so a code
           // word costs nothing. Each lookup costs MIN_COST of the deny budget, so past it the result fails closed.
+          // A name that is a symlink in cwd is judged by where it points (deny() resolves it), so the symlink names of
+          // cwd are read once; with no such list (over MAX_LINK_SCAN entries, or unreadable) every token is looked up.
+          let links: Set<string> | undefined
+          try {
+            const entries = readdirSync(ctx.cwd, { withFileTypes: true })
+            if (entries.length <= MAX_LINK_SCAN) links = new Set(entries.filter((e) => e.isSymbolicLink()).map((e) => e.name))
+          } catch {}
           let checks = MAX_WORK / MIN_COST
           let over = false
           const denyList = globs(ctx)
           const listed = texts.flatMap(lspPaths).filter((t) => {
             if (/[/\\~]|^file:/i.test(t) || tooLong(t)) return true
+            if (links?.has(t)) return true
             const path = ompPath(ctx.cwd, t)
-            if (path === undefined || denyGlobAt(denyList, path) === undefined) return false
+            if (path === undefined || (links !== undefined && denyGlobAt(denyList, path) === undefined)) return false
             if (--checks < 0) {
               over = true // the limit hit is added below; this token itself is not judged as a glob match
               return false
