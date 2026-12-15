@@ -353,7 +353,7 @@ Same trade as above: a gate against forgetting, not against intent.
 
 ### Review mode
 
-`claude/hooks/review-receipt-gate.sh` refuses `git push` and `gh pr create` unless the exact
+`claude/hooks/review-receipt-gate.sh` refuses `git push`, `gh pr create` and `glab mr create` (also `glab mr new`) unless the exact
 bytes being delivered have a review receipt — written by `/ecomono-judgment` when it reaches
 `APPROVED`, and named by the same subject hash the review froze. It runs on all three harnesses:
 Claude Code registers it as a `PreToolUse` hook, on opencode
@@ -377,7 +377,7 @@ refused ordinary quoted arguments while still missing shapes. The match is textu
 exactly as shown: a quoted `='1'`, or another assignment ahead of it, is not recognised.
 
 What the gate catches is a delivery written plainly. `git push`, `git -C path push`, an aliased
-`git p` (chains included), `gh pr create` — those are refused without a receipt.
+`git p` (chains included), `gh pr create`, `glab mr create` — those are refused without a receipt.
 `$(echo git push)`, a backslash-escaped `gi\t push`, `git${IFS}push`, a `gh` alias, or any
 wrapper script that shells out to git are not: the hook reads the command before the shell
 expands it, so anything that only becomes a delivery during expansion is invisible to it. Treat

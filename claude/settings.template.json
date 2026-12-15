@@ -72,6 +72,28 @@
         "hooks": [
           {
             "type": "command",
+            "command": "$HOME/.claude/hooks/check-diff-size.sh",
+            "if": "Bash(glab mr create*)",
+            "statusMessage": "Checking diff size (review-4R gate)"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/check-diff-size.sh",
+            "if": "Bash(glab mr new*)",
+            "statusMessage": "Checking diff size (review-4R gate)"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
             "command": "$HOME/.claude/hooks/review-receipt-gate.sh",
             "statusMessage": "Checking for a review receipt (RDD gate)"
           }

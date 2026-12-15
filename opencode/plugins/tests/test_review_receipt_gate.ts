@@ -449,7 +449,7 @@ for (const [body, refused] of [
 
   // The delivery detector's non-obvious shapes, driven through the plugin rather than
   // asserted about the script: these are the ones a substring match let through.
-  for (const cmd of ["git -C . push", "git --no-pager push", "gh -R o/r pr create"]) {
+  for (const cmd of ["git -C . push", "git --no-pager push", "gh -R o/r pr create", "glab mr create", "glab mr new --fill"]) {
     assert.ok(await runHook(fx, { command: cmd }), `must refuse: ${cmd}`)
   }
 
