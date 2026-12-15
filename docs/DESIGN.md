@@ -964,9 +964,11 @@ either way the call was refused, so only the refusal text changes. This is not a
     text only (`details` is `{action, success, request}`, never a file list), so the post-check scans the text for path
     tokens (`lspPaths`: split on whitespace and `,`, strip quotes, brackets, a `:line(:col)` or `(line,col)` suffix and
     trailing punctuation, keep a token with a `/` or a `.`; over-matching fails closed). A token with no separator, `file://` or `~`
-    is a code word (`process.env.X`, `opts.env`, printed in each location's context line) and is judged only when it
-    exists in cwd (lstat, so a broken link counts); each such check costs 256 bytes of the budget, so past 4096 of them
-    the result fails closed. `file` is the file omp opens (`resolveToCwd`, `lsp/tool.ts`) and is judged as the whole text like
+    (the separator test includes a backslash) is a code word (`process.env.X`, `opts.env`, printed in each location's
+    context line) and is judged only when it exists in cwd. The order: the name is first matched against the deny globs
+    as `deny()` matches it, with no filesystem access; only a match is looked up (lstat, so a broken link counts), and
+    a match that exists is judged and withheld, one that does not exist is a code word and passes. Each lookup costs 256
+    bytes of the budget, so past 4096 of them the result fails closed; a name no glob matches costs nothing. `file` is the file omp opens (`resolveToCwd`, `lsp/tool.ts`) and is judged as the whole text like
     a path tool's `path`, for every action that carries one, `reload`, `capabilities`, `status` and `file: "*"` included
     (over-matching costs nothing); `action` is read in any case, as the approval does (`tool.ts:372-376`); the actions are an allowlist, the 14 of `types.ts:11-12`, and an unknown or non-string one is refused and reported through `drift()`. A result that
     lists a denied file is withheld with `details` cut. Per op:
@@ -986,7 +988,7 @@ either way the call was refused, so only the refusal text changes. This is not a
 
     The same budget as every deny: the result tokens are judged with `fromResult` (a token that exists as-is is free;
     one made into parts, by `:` cuts, is charged to the 1 MiB budget, so a limit hit withholds). `lspPaths` is linear
-    (loops and a 24-byte slice, no regex run to the end of a long token). A bare token (no separator, `file://` or `~`; the separator test includes a backslash) is looked up in cwd only when it could name a file: a leading `.` or a last dot-segment of 1-10 alphanumerics; past 4096 lookups the result fails closed. The directory walk of `rename_file`
+    (loops and a 24-byte slice, no regex run to the end of a long token). The directory walk of `rename_file`
     (`treeEntries`) lists the whole tree, symlinks not followed, and fails closed past 1000 entries of any kind, upstream's
     `MAX_RENAME_PAIRS` (`tool.ts:131`, files only; directories count here, so a tree of empty ones is bounded too).
     ecomono: ceilings. (1) A diagnostics glob is judged only by the files its result lists. (2) A path with a space is

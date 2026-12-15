@@ -840,6 +840,32 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
       return benign
     }
 
+    // The deny glob a candidate path meets, probed as deny() probes it (the path, then "/x" below it, a template
+    // judged without its suffix), or undefined. No filesystem access, no budget: the caller bounds the candidates.
+    const denyGlobAt = (list: ReturnType<typeof globs>, c: string): string | undefined => {
+      const lastMatch = (probe: string) => {
+        const name = basename(probe)
+        const rooted = probe.replace(/^\//, "")
+        return list.findLast(({ whole, matcher, tokens }) => {
+          const s = whole ? rooted : name
+          return tokens.every((t) => s.includes(t)) && matcher.match(s)
+        })
+      }
+      for (const probe of [c, `${c}/x`]) {
+        const name = basename(c)
+        const template = probe === c ? templates().find((t) => name.endsWith(t)) : undefined
+        if (template === undefined) {
+          const last = lastMatch(probe)
+          if (last?.deny) return last.glob
+          continue
+        }
+        // Decided on the name the template leaves, in the same directory, never on the full name, whatever
+        // that matched; a bare template (`.env.example`) leaves none, and passes.
+        const remainder = name === template ? undefined : lastMatch(join(dirname(c), name.slice(0, -template.length)))
+        if (remainder?.deny) return remainder.glob
+      }
+      return undefined
+    }
     // Path deny (docs/DESIGN.md, omp target > Handler contracts) on already-collected values: the first value
     // whose parts, resolved against ctx.cwd, hit a deny glob, that is a probe whose last matching key is a "deny".
     // A glob without "/" matches the basename of the candidate; the others match the candidate without its leading
@@ -865,14 +891,6 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
       let work = MAX_WORK
       const list = globs(ctx)
       if (!list.some((g) => g.deny)) return undefined
-      const lastMatch = (probe: string) => {
-        const name = basename(probe)
-        const rooted = probe.replace(/^\//, "")
-        return list.findLast(({ whole, matcher, tokens }) => {
-          const s = whole ? rooted : name
-          return tokens.every((t) => s.includes(t)) && matcher.match(s)
-        })
-      }
       const charge: Charge = (text) => {
         work -= Math.max(text.length, MIN_COST)
         if (work < 0 || tooLong(text)) throw new LimitHit()
@@ -905,19 +923,8 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
             for (const candidate of candidates(path, part === value ? own : generate, literal)) {
               const real = realish(candidate)
               for (const c of real === candidate ? [candidate] : [candidate, real]) {
-                for (const probe of [c, `${c}/x`]) {
-                  const name = basename(c)
-                  const template = probe === c ? templates().find((t) => name.endsWith(t)) : undefined
-                  if (template === undefined) {
-                    const last = lastMatch(probe)
-                    if (last?.deny) return { value, glob: last.glob }
-                    continue
-                  }
-                  // Decided on the name the template leaves, in the same directory, never on the full name, whatever
-                  // that matched; a bare template (`.env.example`) leaves none, and passes.
-                  const remainder = name === template ? undefined : lastMatch(join(dirname(c), name.slice(0, -template.length)))
-                  if (remainder?.deny) return { value, glob: remainder.glob }
-                }
+                const glob = denyGlobAt(list, c)
+                if (glob !== undefined) return { value, glob }
               }
             }
           }
@@ -1538,18 +1545,20 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
           const texts = (Array.isArray(event.content) ? event.content : []).flatMap((c: any) => (c?.type === "text" && typeof c.text === "string" ? [c.text] : []))
           if (texts.length === 0 && event.isError !== true) drift("lsp tool_result", "no text part in a result that is not an error")
           // A token with no separator, `file://` or `~` is a code word (`process.env.X`, `opts.env`, printed in each
-          // location's context line) unless it exists in cwd: only then is it judged. Only a token that could name a
-          // file is looked up: a leading `.` (`.env`) or a last dot-segment of 1-10 alphanumerics (an extension), so
-          // `this.state.currentValue` costs nothing. Each lookup costs MIN_COST of the deny budget, so past it the
-          // result fails closed with a limit.
+          // location's context line) unless it exists in cwd: only then is it judged. The name is matched against the
+          // deny globs first (no filesystem access, as deny() matches it), and only a match is looked up, so a code
+          // word costs nothing. Each lookup costs MIN_COST of the deny budget, so past it the result fails closed.
           let checks = MAX_WORK / MIN_COST
           let over = false
+          const denyList = globs(ctx)
           const listed = texts.flatMap(lspPaths).filter((t) => {
             if (/[/\\~]|^file:/i.test(t) || tooLong(t)) return true
-            if (!t.startsWith(".") && !/^[A-Za-z0-9]{1,10}$/.test(t.slice(t.lastIndexOf(".") + 1))) return false
-            if (--checks < 0) return (over = true)
             const path = ompPath(ctx.cwd, t)
-            if (path === undefined) return false
+            if (path === undefined || denyGlobAt(denyList, path) === undefined) return false
+            if (--checks < 0) {
+              over = true // the limit hit is added below; this token itself is not judged as a glob match
+              return false
+            }
             try {
               lstatSync(path) // throws when nothing is there; a broken symlink exists, as for omp
               return true
