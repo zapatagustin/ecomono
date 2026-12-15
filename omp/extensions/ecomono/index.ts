@@ -564,31 +564,33 @@ const listedPaths = (d: any): string[] => {
 }
 
 /**
- * The path texts of an lsp result. The tool returns text only (`details` holds the request, never a file list), so the
- * paths are read from the line shapes omp prints them in (omp: lsp/utils.ts formatLocation, formatWorkspaceEdit,
- * formatSymbolInformation, formatDiagnostic; lsp/edits.ts; lsp/tool.ts rename_file and diagnostics summaries): the text
- * before a `:line:col`, the text before the first `: ` of a line (`path: 2 edits`, `ok path: no issues`), the rest of a
- * `CREATE:`, `DELETE:` or `RENAME:` line, and what follows `Applied N edit(s) to`, `Created`, `Deleted` or `Renamed`.
- * Each is a text deny() splits into words, so a status symbol or an arrow next to the path costs nothing; a line that is
- * no path costs a charge and nothing else. Every match is anchored at the line start or found by indexOf, so the scan
- * is linear in the text.
+ * The path candidates of an lsp result. The tool returns text only (`details` holds the request, never a file list) and
+ * prints paths in many shapes (locations `a:1:2`, tsc lines `a(3,14):`, notes that list `a:3, b:5` or `(a:1:2, b:3:4, …)`,
+ * `unverified: a, b`, edit summaries, symbols), and a shape-by-shape parser kept missing one, so every token is a
+ * candidate: the text split on whitespace and `,`, each token stripped of surrounding quotes, brackets and parens, of a
+ * trailing `:line(:col)` and of trailing punctuation, and kept when it holds a `/` or a `.`. Over-matching (`e.g`, a
+ * version number) fails closed. The strips are loops and a bounded slice, never a regex run to the end of a long token,
+ * so the scan is linear in the text.
  */
 const lspPaths = (text: string): string[] => {
   const out = new Set<string>()
-  for (const raw of text.split("\n")) {
-    const line = raw.trim()
-    const loc = /^(.+?):\d+:\d+/.exec(line)?.[1]
-    if (loc !== undefined) {
-      const at = loc.lastIndexOf(" @ ")
-      out.add(at < 0 ? loc : loc.slice(at + 3))
+  const edge = "()[]<>{}\"'`.,;:!?…⚠"
+  const lead = edge.replace(".", "") // a leading `.` is part of a name (`.env`)
+  for (const raw of text.replace(/\(\d+,\d+\)/g, " ").split(/[\s,]+/)) {
+    let a = 0
+    let b = raw.length
+    const trim = (): void => {
+      while (a < b && lead.includes(raw[a])) a++
+      while (b > a && edge.includes(raw[b - 1])) b--
     }
-    const colon = line.indexOf(": ")
-    if (colon > 0) {
-      out.add(line.slice(0, colon))
-      if (/^(?:CREATE|DELETE|RENAME)$/.test(line.slice(0, colon))) out.add(line.slice(colon + 2))
+    trim()
+    const tail = /(?::\d+){1,2}$/.exec(raw.slice(Math.max(a, b - 24), b))
+    if (tail) {
+      b -= tail[0].length
+      trim()
     }
-    const rest = /^(?:.*: )?(?:[Aa]pplied \d+ edit\(s\) to|Created|Deleted|Renamed) (.+)$/.exec(line)?.[1]
-    if (rest !== undefined) out.add(rest)
+    const t = raw.slice(a, b)
+    if (t.includes("/") || t.includes(".")) out.add(t)
   }
   return [...out]
 }
@@ -610,6 +612,33 @@ const directoryEntries = (root: string): string[] => {
     }
   }
   return entries(root).flatMap((entry) => [entry, ...entries(entry)])
+}
+
+/**
+ * Every entry below `root`, as omp's rename_file moves them (omp: lsp/tool.ts:845 enumerateRenamePairs lists the whole
+ * tree and refuses more than MAX_RENAME_PAIRS = 1000 files, tool.ts:131); a symlink is listed, never followed. More
+ * than MAX_RENAME_ENTRIES entries of any kind (files and directories, so a tree of empty directories is bounded too)
+ * is null: the caller fails closed. An unreadable directory adds nothing.
+ */
+const MAX_RENAME_ENTRIES = 1000
+const treeEntries = (root: string): string[] | null => {
+  const out: string[] = []
+  const stack = [root]
+  for (let dir = stack.pop(); dir !== undefined; dir = stack.pop()) {
+    let list
+    try {
+      list = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const e of list) {
+      if (out.length >= MAX_RENAME_ENTRIES) return null
+      const path = join(dir, e.name)
+      out.push(path)
+      if (e.isDirectory()) stack.push(path)
+    }
+  }
+  return out
 }
 
 interface Compressor {
@@ -1101,29 +1130,34 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
     // `file` is the file omp opens (resolveToCwd, lsp/tool.ts), judged like a path tool's, as the whole text, except
     // diagnostics, whose `file` is a `;` list or a glob (lsp/utils.ts resolveDiagnosticTargets) and is judged as words.
     // rename_file's destination is `new_name`, next to the source when it holds no separator (tool.ts:775-779), and a
-    // directory moves its content (judged to depth 2, directoryEntries). Ops whose targets only the server knows are
-    // refused when they write: `request` (any method, any uri in `payload`), `rename` unless apply is false, and
-    // `code_actions` with apply. `action` is read in any case, as omp's approval does (tool.ts:372-376).
-    // ecomono: ceilings. (1) rename_file's import rewrites land in files the server names after the call; a
-    // rewrite of a denied file is withheld from the result by the lsp post-check but is already written. (2) A glob in a
-    // diagnostics `file` is judged by the files its result lists, never at the call. Upgrade path: omp's
-    // tools.restrictedFolders, or lsp.enabled false.
+    // directory moves its whole tree (treeEntries, capped). Ops whose targets only the server knows are refused when
+    // they write: `request` (any method, any uri in `payload`), `rename` and `rename_file` unless apply is false
+    // (tool.ts:983, 1971: the import rewrites and the references are written to files the servers name), and
+    // `code_actions` with apply. `hover` is refused: it prints literal types from any file, with no path to judge.
+    // `action` is read in any case, as omp's approval does (tool.ts:372-376).
+    // ecomono: ceiling. A glob in a diagnostics `file` is judged by the files its result lists, never at the call.
+    // Upgrade path: omp's tools.restrictedFolders, or lsp.enabled false.
     const lspCall = (input: any, ctx: any) => {
       const action = typeof input.action === "string" ? input.action.toLowerCase() : ""
       const refuse = (why: string) => ({ block: true, reason: `Blocked: lsp ${action} ${why}; use the path tools.` })
       if (action === "request") return refuse("sends any LSP method and payload, whose files this gate cannot see")
-      if (action === "rename" && input.apply !== false) return refuse("writes to files only the language server knows (pass apply: false to preview)")
+      if (action === "hover") return refuse("prints the literal types and docs of a symbol, which can come from a denied file and carry no path to check (use definition)")
+      if ((action === "rename" || action === "rename_file") && input.apply !== false) return refuse("writes to files only the language server knows (pass apply: false to preview)")
       if (action === "code_actions" && input.apply !== undefined && input.apply !== false) return refuse("applies edits to files only the language server knows")
       const values: Target[] = []
       if (typeof input.file === "string") values.push(action === "diagnostics" ? input.file : { whole: input.file })
-      let entries: string[] = []
+      let entries: string[] | null = []
       if (action === "rename_file" && typeof input.new_name === "string") {
         const source = typeof input.file === "string" ? ompPath(ctx.cwd, input.file) : undefined
         const bare = !/[\\/]/.test(input.new_name)
         values.push({ whole: bare && source !== undefined ? join(dirname(source), input.new_name) : input.new_name })
         try {
-          if (source !== undefined && lstatSync(source).isDirectory()) entries = directoryEntries(source)
+          if (source !== undefined && lstatSync(source).isDirectory()) entries = treeEntries(source)
         } catch {} // no such source: omp reports it
+      }
+      if (entries === null) {
+        stateLog(`path deny limit hit: lsp, a directory of more than ${MAX_RENAME_ENTRIES} entries (${LIMIT})`)
+        return { block: true, reason: `Blocked: lsp ${LIMIT}.` }
       }
       const hit = deny(ctx, values) ?? (entries.length > 0 ? deny(ctx, entries, true) : undefined)
       if (!hit) return undefined
@@ -1465,9 +1499,9 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
             d,
           )
         }
-        // lsp post-check: the result is text only, so the paths it lists are read from its line shapes (lspPaths) and
-        // judged as a search result's are; a match withholds the whole result, `details` cut. Ceiling: a path in a
-        // shape lspPaths does not know, hover text, and a location the server prints without `:line:col` pass.
+        // lsp post-check: the result is text only, so every token of it that looks like a path (lspPaths) is judged as a
+        // search result's paths are; a hit or a limit withholds the whole result, `details` cut. Ceiling: a path with a
+        // space is judged by its words, and a path that holds neither `/` nor `.` (a bare `secrets`) passes.
         if (event?.toolName === "lsp") {
           const texts = (Array.isArray(event.content) ? event.content : []).flatMap((c: any) => (c?.type === "text" && typeof c.text === "string" ? [c.text] : []))
           const listed = texts.flatMap(lspPaths)

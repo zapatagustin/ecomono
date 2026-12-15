@@ -961,33 +961,33 @@ either way the call was refused, so only the refusal text changes. This is not a
     (`pruneExcludedDirs: false`); `directoryEntries` re-lists every entry, so it stays a superset.
   - `tool_call` and `tool_result` on `lsp` (on by default; one `action` enum, `lsp/types.ts:10-12` lspSchema, v19.6.1).
     The tool opens, moves, edits and reads files itself with no `read`, `write` or `edit` event, and its result is
-    text only (`details` is `{action, success, request}`, never a file list), so the post-check reads paths out of the
-    text (`lspPaths`). `file` is the file omp opens (`resolveToCwd`, `lsp/tool.ts`) and is judged as the whole text like
+    text only (`details` is `{action, success, request}`, never a file list), so the post-check scans the text for path
+    tokens (`lspPaths`: split on whitespace and `,`, strip quotes, brackets, a `:line(:col)` or `(line,col)` suffix and
+    trailing punctuation, keep a token with a `/` or a `.`; over-matching fails closed). `file` is the file omp opens (`resolveToCwd`, `lsp/tool.ts`) and is judged as the whole text like
     a path tool's `path`, for every action that carries one, `reload`, `capabilities`, `status` and `file: "*"` included
     (over-matching costs nothing); `action` is read in any case, as the approval does (`tool.ts:372-376`). A result that
     lists a denied file is withheld with `details` cut. Per op:
 
     | op | decision | why, upstream |
     |---|---|---|
-    | `definition`, `type_definition`, `implementation`, `references` | `file` denied; result withheld on a denied location | `file:line:col` headers and the context line read from each location (`utils.ts:190-196`, `diagnostics.ts:199-209`), any file the server indexes |
+    | `definition`, `type_definition`, `implementation`, `references` | `file` denied; result withheld on a denied token | `file:line:col` headers and the context line read from each location (`utils.ts:190-196`, `diagnostics.ts:199-209`), `offTargetNote` (`tool.ts:287-306`) and `missingOccurrencesNote` (`completeness.ts:64-81`, appended at `tool.ts:1721-1735`, from a workspace grep), any file |
     | `symbols` | same; workspace scope (`file: "*"`) passes, result withheld | `name @ file:line:col` (`utils.ts:338-343`), `tool.ts:1328-1443` |
     | `diagnostics` | `file` judged as words (a `;` list, a glob: `utils.ts:475-528`); result withheld | `file: "*"` and a glob list every file with a report (`tool.ts:548-760`, `utils.ts:129-139`); a glob is judged by its result only |
-    | `hover` | `file` denied; result left | text is the server's doc string for the symbol, no path shape; ceiling (3) |
+    | `hover` | denied always (yellow; `definition` stays) | tsserver prints literal types (`const KEY: "sk-..."`) of a symbol imported from a denied file: content with no path to judge (`tool.ts:1750-1767`) |
     | `code_actions` | list: `file` denied. `apply` anything but unset or `false`: denied | a chosen action applies a workspace edit or runs a server command, on files known only after the call (`tool.ts:1824-1889`, `applyCodeAction`) |
     | `rename` | denied unless `apply: false` (preview, result withheld) | `apply !== false` writes every file the server names (`tool.ts:1948-1988`); the default is to write |
-    | `rename_file` | `file`, destination and, for a directory, its entries to depth 2 denied; result withheld | the destination is `new_name`, beside the source when it holds no separator (`tool.ts:775-779`); `enumerateRenamePairs` moves every file below a directory (`tool.ts:845`); ceiling (1) |
+    | `rename_file` | denied unless `apply: false`; the preview checks `file`, destination and every entry of a source directory, result withheld | `apply !== false` writes the `willRenameFiles` import rewrites to files only the servers name (`tool.ts:983`); the destination is `new_name`, beside the source when it holds no separator (`tool.ts:775-779`); `enumerateRenamePairs` moves the whole tree (`tool.ts:845`) |
     | `request` | denied outright | any LSP method with any uri in `payload` (`tool.ts:1215-1309`): reads, `workspace/executeCommand`, edits; its targets are in no field the gate can read |
     | `reload`, `status`, `capabilities` | `file` denied when given | no file content; `capabilities` and `status` list server names only |
 
-    The same budget as every deny: the result text is judged with `fromResult` (an entry that exists as-is is free;
-    a text made into parts is charged to the 1 MiB budget, so a limit hit withholds). `lspPaths` is linear: every match
-    is anchored at a line start or an `indexOf`.
-    ecomono: ceilings. (1) `rename_file` applies the import rewrites the servers return (`willRenameFiles`) to files
-    named only in the result; a rewrite of a denied file is withheld from the result but already written, an
-    identifier-sized edit, in the class of the write ceiling (a read guard). (2) A diagnostics glob is judged only by
-    the files its result lists. (3) The result of `hover`, and a location a server prints without `:line:col`, is not
-    judged; hover text can quote a doc comment of a denied file the symbol is defined in. (4) The directory entries
-    of `rename_file` stop at depth 2 (`directoryEntries`), so a denied file deeper moves with its directory.
+    The same budget as every deny: the result tokens are judged with `fromResult` (a token that exists as-is is free;
+    one made into parts, by `:` cuts, is charged to the 1 MiB budget, so a limit hit withholds). `lspPaths` is linear
+    (loops and a 24-byte slice, no regex run to the end of a long token). The directory walk of `rename_file`
+    (`treeEntries`) lists the whole tree, symlinks not followed, and fails closed past 1000 entries of any kind, upstream's
+    `MAX_RENAME_PAIRS` (`tool.ts:131`, files only; directories count here, so a tree of empty ones is bounded too).
+    ecomono: ceilings. (1) A diagnostics glob is judged only by the files its result lists. (2) A path with a space is
+    judged by its words, and one with neither `/` nor `.` (a bare `secrets`) is no candidate. (3) `rename` and
+    `rename_file` are previews only: the model applies the change with `edit`.
     Upgrade path: `tools.restrictedFolders`, or `lsp.enabled: false`.
   - `tool_call` on `ast_edit`: denied outright (the reason: it stages previews that a bash-run `resolve` can apply
     without a hook; use `edit`). `ast_edit` writes nothing at the event: it runs as a dry run, returns the diff as a
@@ -1126,7 +1126,7 @@ to hide them.
 | Skill description routing sentence | Routing misses observed on omp | Front-load a routing sentence repo-wide |
 | Judge gate for eval `agent()` | An eval judge spawn observed | Run the script with an empty prompt from `before_subagent_spawn` |
 | Search leak the post-check cannot see | A denied file's lines observed in a search result the post-check passed (its `details` lacked the path) | `tools.restrictedFolders`: an approval prompt for any call at or below a listed folder and for a recursive search rooted above one, in every approval mode, blocking headless (`tools/approval.ts` `restrictedFolderReason`); it does not filter inside the search |
-| `lsp` rename_file rewrites, hover text, diagnostics globs | A denied file's edit or content observed through an lsp result the post-check passed | `lsp.enabled: false`, or `tools.restrictedFolders` |
+| `lsp` diagnostics globs, a pathless token | A denied file's content observed through an lsp result the post-check passed | `lsp.enabled: false`, or `tools.restrictedFolders` |
 | `debug` launch | A `launch` observed in a session | Run the bash scripts on `[program, ...args].join(' ')` |
 | Writes to denied files | A denied file written through `eval`, `debug` or bash in a session | `eval.py: false` and `eval.js: false`, `debug.enabled: false`, or `tools.restrictedFolders` |
 | `artifact://` read of a withheld result | One observed | Record N from the replaced content and deny `read artifact://N` |
@@ -1206,9 +1206,8 @@ Surfaces relied on:
   `ast_grep.path`, `edit.{path,paths,input}`, `github.op`,
   `task.{context,agent,task,steps,tasks[]}`; read
   `details.{suffixResolution,displayReadTargets,resolvedPath,isDirectory}`; search `details.{files,fileMatches,binaryMatches,hits,lexicalFallback}`,
-  `ast_grep` `details.parseErrors`; `lsp.{action,file,new_name,apply}` and the line shapes of its result text
-  (`utils.ts` formatLocation, formatWorkspaceEdit, formatSymbolInformation, formatDiagnostic, `edits.ts` `Applied`
-  / `Created` / `Renamed`, `tool.ts` rename_file and diagnostics summaries); the `resolve` / `reject` result `details.sourceResultDetails`, and for the same
+  `ast_grep` `details.parseErrors`; `lsp.{action,file,new_name,apply}` and its result text
+  (only that a path is one token of it; `rename_file`'s walk mirrors `enumerateRenamePairs`, `tool.ts:131,845`); the `resolve` / `reject` result `details.sourceResultDetails`, and for the same
   tools run from bash the post-check surface `details.toolCommands[].inner` (its `sourceResultDetails`)
   (omp 19; `details.xdev.{tool,inner.sourceResultDetails}` of the `xd://resolve` / `xd://reject` write result on omp 18).
 - Output notices, MCP tool naming `mcp__ecomono_memory_<tool>`, MCP file discovery and the dashboard writer,
@@ -1223,7 +1222,8 @@ the edit crate, so the tested version moves from 18.22.0 to 19.6.1. The extensio
 `(ui, theme)` and returns a `render(width)` object; the banner's `{render, invalidate}` object still qualifies by duck
 typing. Changed upstream, and handled here:
 
-- The `lsp` tool (on by default, `lsp/tool.ts` at v19.6.1, rev 5ab17fa) had no gate: `rename_file` moves any file, `rename`
+- The `lsp` tool (on by default, `lsp/tool.ts` at v19.6.1, rev 5ab17fa) had no gate: `rename_file` moves any file and
+  rewrites imports, `hover` prints literal types, `rename`
   and an applied `code_actions` write to files the server names, `request` forwards any method and payload, and a
   result lists or quotes files. Now gated per op, see the lsp bullet in Handler contracts.
 - A built-in `gitlab` tool: `mr_create` publishes a merge request and `mr_push` pushes commits. Both go through the
