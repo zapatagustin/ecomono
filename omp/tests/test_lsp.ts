@@ -275,6 +275,15 @@ const refusalLog = () => {
   }
 }
 {
+  // a bare token that is a symlink in cwd is judged by where it points, as deny() does with realish
+  symlinkSync(".env", join(cwd, "alias.ts"))
+  // (a link with no `.` or `/` in its name, `alias`, is no candidate at all: lspPaths ceiling, as at baseline)
+  writeFileSync(join(cwd, "fine.txt"), "")
+  symlinkSync("fine.txt", join(cwd, "okalias.ts"))
+  assert.equal((await result("Found 1 reference(s):\n  alias.ts:1:1"))?.isError, true, "alias.ts -> .env")
+  assert.equal(await result("Found 1 reference(s):\n  okalias.ts:1:1"), undefined, "a link to an allowed file")
+}
+{
   // rename_file moves the final entry, never its target (omp lsp/tool.ts: lstat of the source, isDirectory of that, so a
   // link to a directory is one pair): the preview does not walk the link's target
   mkdirSync(join(cwd, "linktarget"), { recursive: true })
