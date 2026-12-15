@@ -188,7 +188,7 @@ for (const content of [undefined, [], [{ type: "image" }], "str"]) {
   assert.equal(r?.isError, true)
   assert.match(r.content[0].text, /has too many or too long paths to check/)
   assert.ok(Date.now() - t0 < 5000, "bounded work")
-  const wide = await result("  " + "a".repeat(100000) + ":1:1")
+  const wide = await result("  " + "a".repeat(100000) + ".ts:1:1")
   assert.equal(wide?.isError, true, "a path over PATH_MAX fails closed")
   const t1 = Date.now()
   await result(": ".repeat(200000))
