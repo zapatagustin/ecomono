@@ -1091,7 +1091,7 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
   for (const input of [null, undefined, "x", 3]) assert.equal((await fire("tool_call", call("ast_edit", input), ctx))?.block, true, String(input))
 }
 
-// ---- one budget per deny() call: at most 256 candidates, none over 4096 bytes ----------------------------------------
+// ---- one budget per deny() call: 1 MiB of work, no text over 4096 bytes ----------------------------------------
 // Each hostile shape below went through the real handler for seconds to minutes before the budget (the cost is
 // candidates x resolve + realpath + glob, growing with the component count); each must now fail closed, fast.
 
@@ -1105,10 +1105,9 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
     ["read path: a colon-free `;` list, 1 MB", "read", { path: "a/b;".repeat(250_000) }],
     ["read path: 1 MB of `a:`", "read", { path: "a:".repeat(500_000) }],
     ["read path: 8 KB of `a?`", "read", { path: "a?".repeat(4000) }],
-    ["read path: 257 candidates", "read", { path: Array(257).fill("a").map((s, i) => s + i).join(";") }],
     ["read path: one candidate over 4096 bytes", "read", { path: "a".repeat(4097) }],
     ["read path: a multi-byte candidate over 4096 bytes", "read", { path: "\u00e9".repeat(2049) }],
-    ["glob paths: 300 entries", "glob", { paths: Array.from({ length: 300 }, (_, i) => `d${i}`) }],
+    ["glob paths: 300 entries of 3980 bytes (over 1 MiB of work)", "glob", { paths: Array.from({ length: 300 }, (_, i) => "a/".repeat(1990) + i) }],
   ]
   for (const [label, tool, input] of hostile) {
     const t0 = performance.now()
@@ -1135,6 +1134,67 @@ const sample = (glob: string) => glob.replace(/\*\*\//g, "/x/").replace(/\*\*/g,
   const denied = await fire("tool_call", call("read", { path: "~/.ssh/id_rsa:a:b" }), ctx)
   assert.equal(denied?.block, true)
   assert.match(denied.reason, /is denied by/)
+}
+
+// ---- the budget is bytes of work, so ordinary calls of any size are allowed ---------------------------------------
+{
+  const { fire, ctx } = setup()
+  const header = "@@:open src/x.py\n@@:find\nx\n@@:rep\ny\n"
+  const ordinary: [string, string, unknown][] = [
+    ["edit: 200 column-0 `# ` comment lines", "edit", { input: header + Array.from({ length: 200 }, (_, i) => `# step ${i}: load the config file and run it`).join("\n") + "\n" }],
+    ["edit: 150 apply_patch headers", "edit", { input: Array.from({ length: 150 }, (_, i) => `*** Update File: src/dir${i}/f${i}.ts\n@@\n-a\n+b`).join("\n") }],
+    ["edit: 80 hashline headers", "edit", { input: Array.from({ length: 80 }, (_, i) => `[src/f${i}.ts#1A2B]\n+x`).join("\n") }],
+    ["grep: 300 paths", "grep", { paths: Array.from({ length: 300 }, (_, i) => `src/dir${i}/file${i}.ts`) }],
+    ["task: 200 mentions", "task", { agent: "x", task: Array.from({ length: 200 }, (_, i) => `see @src/dir${i}/file${i}.ts`).join("\n") }],
+    ["read: normal", "read", { path: "src/a.ts" }],
+    ["read: sqlite selector", "read", { path: "db.sqlite:table?where=x" }],
+  ]
+  for (const [label, tool, input] of ordinary) {
+    const t0 = performance.now()
+    assert.equal(await fire("tool_call", call(tool, input), ctx), undefined, label)
+    assert.ok(performance.now() - t0 < 1000, `${label} took ${performance.now() - t0} ms`)
+  }
+  // A `# path` header is the rest of the line, one path (edit/magic-sections.ts PATH_HEADER): a denied path is still found.
+  const r = await fire("tool_call", call("edit", { input: "# ~/.ssh/id_rsa\n```\nx\n```\n" }), ctx)
+  assert.equal(r?.block, true)
+  assert.match(r.reason, /is denied by/)
+}
+
+// ---- a result that lists files that exist is checked as listed, never expanded into `:` cuts ---------------------------
+// A model can create files with colon-heavy names and list them with glob, grep or a directory read: each entry that
+// exists as-is is the file omp listed, so it gets no `:` / `?` cuts (those are for a sqlite selector, which does not exist).
+{
+  const { fire, ctx } = setup()
+  const { mkdirSync: mk, writeFileSync: wf } = await import("node:fs")
+  const root = dir("colons")
+  const names = Array.from({ length: 1000 }, (_, i) => `${i}` + ":a".repeat(120))
+  for (const n of names) wf(join(root, n), "")
+  const deep = join(root, ":/".repeat(1400))
+  mk(deep, { recursive: true })
+  const result = (toolName: string, details: unknown) => ({ toolName, toolCallId: "call-1", input: {}, content: [{ type: "text", text: "BODY" }], details, isError: false })
+  const timed = async (label: string, event: unknown) => {
+    const t0 = performance.now()
+    const r = await fire("tool_result", event, ctx)
+    const ms = performance.now() - t0
+    assert.equal(r, undefined, `${label} was withheld`)
+    assert.ok(ms < 1000, `${label} took ${ms} ms`)
+  }
+  await timed("glob: 1000 colon-heavy files", result("glob", { files: names.map((n) => join(root, n)) }))
+  await timed("grep: 1000 colon-heavy files", result("grep", { files: names.map((n) => join(root, n)), fileMatches: [] }))
+  await timed("read: resolvedPath under 1400 nested `:/` dirs", result("read", { resolvedPath: deep }))
+  // A directory of 10000 entries is listed, checked and not withheld.
+  const big = dir("big")
+  for (let i = 0; i < 10_000; i++) wf(join(big, `f${i}.txt`), "")
+  await timed("read: a directory of 10000 entries", result("read", { isDirectory: true, resolvedPath: big }))
+  // A listed path that does not exist (a sqlite selector) still gets its cuts: the file before the `:` is denied.
+  const sel = await fire("tool_result", result("read", { displayReadTargets: ["~/.ssh/id_rsa:a:b"] }), ctx)
+  assert.equal(sel?.isError, true)
+  // ...and one with too many cuts is withheld, in bounded time.
+  const t0 = performance.now()
+  const flood = await fire("tool_result", result("read", { displayReadTargets: Array.from({ length: 500 }, () => "a:".repeat(1000)) }), ctx)
+  assert.equal(flood?.isError, true)
+  assert.match(flood.content[0].text, /too many or too long paths to check/)
+  assert.ok(performance.now() - t0 < 1000)
 }
 
 // ---- a limit hit never reads as "denied by <limit text>" in any message built from a deny hit -------------------------
