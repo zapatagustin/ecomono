@@ -202,8 +202,9 @@ for (const content of [undefined, [], [{ type: "image" }], "str"]) {
   assert.equal(r?.isError, true)
   assert.match(r.content[0].text, /has too many or too long paths to check/)
   assert.ok(Date.now() - t0 < 30000, "bounded work")
-  assert.equal(await result(Array.from({ length: 3000 }, (_, i) => `w${i}.x`).join(" ")), undefined, "bare words under the check cap")
-  const words = await result(Array.from({ length: 5000 }, (_, i) => `w${i}.x`).join(" "))
+  assert.equal(await result(Array.from({ length: 3000 }, (_, i) => `w${i}.env.x`).join(" ")), undefined, "denied-looking words under the check cap")
+  assert.equal(await result(Array.from({ length: 20000 }, (_, i) => `w${i}.x`).join(" ")), undefined, "words that match no deny glob cost nothing")
+  const words = await result(Array.from({ length: 5000 }, (_, i) => `w${i}.env.x`).join(" "))
   assert.equal(words?.isError, true, "past the check cap it fails closed")
   assert.match(words.content[0].text, /has too many or too long paths to check/)
   const wide = await result("  " + "a".repeat(100000) + ".ts:1:1")
@@ -261,6 +262,17 @@ const refusalLog = () => {
   assert.equal((await result(text + "\n  .env\n"))?.isError, true, "a bare .env that exists is still withheld")
   // (credentials.json is denied by name, as .env is; a bare secrets.ts matches no glob)
   assert.equal((await result(text + "\n  credentials.json:1:1\n"))?.isError, true, "a bare credentials.json that exists is still withheld")
+}
+{
+  // a bare token is looked up only when a deny glob matches its name; the shape of its extension does not matter
+  for (const name of ["agent.db-wal", "agent.db-shm", "agent.db-journal", "foo.env.production-local", "foo.env.productionlocal"]) {
+    writeFileSync(join(cwd, name), "")
+    assert.equal((await result(`Found 1 reference(s):\n  ${name}:1:1`))?.isError, true, `${name} exists and is denied`)
+  }
+  assert.equal(await result("Found 1 reference(s):\n  agent.db-nothere:1:1"), undefined, "a denied name that does not exist is a code word")
+  for (const code of ["const k = process.env.X", "x = this.env.production-local", "return opts.env"]) {
+    assert.equal(await result(`Found 1 reference(s):\n  src/a.ts:3:5\n    ${code}`), undefined, code)
+  }
 }
 {
   // rename_file moves the final entry, never its target (omp lsp/tool.ts: lstat of the source, isDirectory of that, so a
