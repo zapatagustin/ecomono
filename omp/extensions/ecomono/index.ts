@@ -1161,11 +1161,12 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
       stateLog(`lsp refused: ${action}, ${why}`)
       return { block: true, reason }
     }
+    // Model-issued: JSON-quoted so a newline cannot forge a log line, and cut so it cannot flood the log.
+    const logValue = (v: unknown) => String(JSON.stringify(v)).slice(0, 64)
     const lspCall = (input: any, ctx: any) => {
       const rawAction = input?.action
       if (typeof rawAction !== "string" || !LSP_ACTIONS.has(rawAction.toLowerCase())) {
-        // Model-issued: JSON-quoted so a newline cannot forge a log line, and cut so it cannot flood the log.
-        const label = String(JSON.stringify(rawAction)).slice(0, 64)
+        const label = logValue(rawAction)
         drift("lsp action", `action is ${label}, not one of the ${LSP_ACTIONS.size} omp ${OMP_TESTED} knows`, "the call is refused")
         return refuseLsp(label, "is not an lsp action this gate knows, so its targets are unknown")
       }
@@ -1212,7 +1213,7 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         `Blocked: lsp ${LIMIT}.`,
         `Blocked: lsp ${action} "${hit.value}" is denied by "${hit.glob}" in opencode/opencode.json (permission.read), which this omp extension enforces for the lsp tool.`,
       )
-      stateLog(`lsp refused: ${action}, ${hit.limit ? "a path limit" : `"${hit.value}" is denied by "${hit.glob}"`}`)
+      stateLog(`lsp refused: ${action}, ${hit.limit ? "a path limit" : `${logValue(hit.value)} is denied by "${hit.glob}"`}`)
       return { block: true, reason }
     }
 
