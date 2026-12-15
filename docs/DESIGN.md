@@ -963,7 +963,10 @@ either way the call was refused, so only the refusal text changes. This is not a
     The tool opens, moves, edits and reads files itself with no `read`, `write` or `edit` event, and its result is
     text only (`details` is `{action, success, request}`, never a file list), so the post-check scans the text for path
     tokens (`lspPaths`: split on whitespace and `,`, strip quotes, brackets, a `:line(:col)` or `(line,col)` suffix and
-    trailing punctuation, keep a token with a `/` or a `.`; over-matching fails closed). `file` is the file omp opens (`resolveToCwd`, `lsp/tool.ts`) and is judged as the whole text like
+    trailing punctuation, keep a token with a `/` or a `.`; over-matching fails closed). A token with no separator, `file://` or `~`
+    is a code word (`process.env.X`, `opts.env`, printed in each location's context line) and is judged only when it
+    exists in cwd (lstat, so a broken link counts); each such check costs 256 bytes of the budget, so past 4096 of them
+    the result fails closed. `file` is the file omp opens (`resolveToCwd`, `lsp/tool.ts`) and is judged as the whole text like
     a path tool's `path`, for every action that carries one, `reload`, `capabilities`, `status` and `file: "*"` included
     (over-matching costs nothing); `action` is read in any case, as the approval does (`tool.ts:372-376`). A result that
     lists a denied file is withheld with `details` cut. Per op:

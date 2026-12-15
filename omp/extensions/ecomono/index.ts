@@ -1504,7 +1504,22 @@ export function ecomono(o: { repo: string; hooksDir?: string; timeoutMs?: number
         // space is judged by its words, and a path that holds neither `/` nor `.` (a bare `secrets`) passes.
         if (event?.toolName === "lsp") {
           const texts = (Array.isArray(event.content) ? event.content : []).flatMap((c: any) => (c?.type === "text" && typeof c.text === "string" ? [c.text] : []))
-          const listed = texts.flatMap(lspPaths)
+          // A token with no separator, `file://` or `~` is a code word (`process.env.X`, `opts.env`, printed in each
+          // location's context line) unless it exists in cwd: only then is it judged. Each existence check costs MIN_COST
+          // of the deny budget, so past it the result fails closed with a limit.
+          let checks = MAX_WORK / MIN_COST
+          let over = false
+          const listed = texts.flatMap(lspPaths).filter((t) => {
+            if (/[/\\~]|^file:/i.test(t) || tooLong(t)) return true
+            if (--checks < 0) return (over = true)
+            const path = ompPath(ctx.cwd, t)
+            try {
+              return path !== undefined && lstatSync(path) !== undefined
+            } catch {
+              return false
+            }
+          })
+          if (over) listed.push("a".repeat(PATH_MAX + 1)) // a limit hit in deny(), logged and worded as every other
           const hit = deny(ctx, listed, true)
           if (!hit) return undefined
           return withheld(
