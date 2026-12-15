@@ -265,6 +265,13 @@ const refusalLog = () => {
   assert.equal(added.length, 1, "one line per refusal, none forged")
   assert.ok(added[0].length < 300, `bounded log line, got ${added[0].length} chars`)
   assert.ok(!r.reason.includes("\n") && r.reason.length < 300, "bounded single-line reason")
+  // a denied path is model-issued too (a glob `**` matches newlines): same quoting and cut
+  const m = lines().length
+  const d = await call({ action: "definition", file: "a\n2026-01-01T00:00:00.000Z lsp refused: forged\n/.env" + "y".repeat(200) + "/.env" })
+  assert.equal(d?.block, true)
+  const addedPath = lines().slice(m)
+  assert.equal(addedPath.length, 1, "one line per denied path, none forged")
+  assert.ok(addedPath[0].length < 300, `bounded log line, got ${addedPath[0].length} chars`)
 }
 {
   // a realistic 2000-location references result: code context lines full of dotted code words are not withheld
